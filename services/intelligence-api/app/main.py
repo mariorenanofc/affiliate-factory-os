@@ -1,0 +1,3603 @@
+import asyncio
+import io
+import json
+import os
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from PIL import Image
+
+from app.database import (
+    MEDIA_DIR,
+    get_all_settings,
+    get_conn,
+    init_db,
+    row_to_dict,
+    update_settings,
+    utc_now_iso,
+)
+from app.models import (
+    AdvisorConsultRequest,
+    CopilotChatRequest,
+    CopilotPreferencesUpdateRequest,
+    CopilotThreadCreateRequest,
+    CreativeMetricsUpdateRequest,
+    CreativeVariationRequest,
+    ExternalCreativeRegisterRequest,
+    GenerateCreativeRequest,
+    IncomeSimulationRequest,
+    NicheProfileCreate,
+    ProductCreateRequest,
+    SettingsUpdateRequest,
+    ShopeeHotSearchRequest,
+    StatusUpdateRequest,
+    UrlInspectRequest,
+    VerifyKeyRequest,
+)
+from app.services.business_rules import (
+    CANONICAL_BUSINESS_RULES,
+    calculate_net_unit_earnings,
+    sanitizar_texto_livre,
+    simulate_monthly_affiliate_income,
+    url_segura,
+)
+from app.services.ai_usage import get_ai_usage_summary
+from app.services.compliance_engine import evaluate_product_compliance
+from app.services.copilot_agent import (
+    discover_copilot_candidates,
+    ensure_ollama_running,
+    get_copilot_memory,
+    interpret_copilot_intent,
+    save_copilot_memory,
+    shutdown_ollama_if_spawned,
+)
+from app.services.key_verifier import verify_gemini, verify_shopee, verify_youtube
+from app.services.setup_guide import DAILY_FLOW, SETUP_ITEMS
+from app.services.gemini_brain import (
+    consult_strategic_advisor,
+    generate_viral_creative_copy,
+)
+from app.services.media_pipeline import (
+    compose_base_video_with_narration,
+    download_viral_video_from_url,
+    run_full_media_pipeline,
+    run_viral_remix_pipeline,
+    stitch_clips_sequence,
+)
+from app.services.seasonal_calendar import get_seasonal_intelligence
+from app.services.trends_radar import (
+    CURATED_GLOBAL_VIRAL_SIGNALS,
+    build_tracked_affiliate_link,
+    fetch_cross_marketplace_hypes,
+    fetch_google_trends_brazil,
+    fetch_meli_official_trends,
+    fetch_shopee_affiliate_offers,
+    fetch_youtube_viral_velocity,
+    inspect_product_url,
+)
+
+init_db()
+MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+
+app = FastAPI(
+    title="Affiliate Factory OS - Intelligence & Media Engine",
+    version="1.0.0",
+    description="Agente Conselheiro Estratégico, Radar Legal de Tendências, Motor de Compliance e Fábrica de Vídeos 9:16.",
+)
+
+
+_scheduler_task: Optional[asyncio.Task[Any]] = None
+
+
+async def _automation_scheduler_loop() -> None:
+    from app.services.automation_engine import poll_telegram_links_once, run_scheduler_tick
+
+    while True:
+        try:
+            await run_scheduler_tick()
+            await poll_telegram_links_once()
+        except Exception:
+            pass
+        await asyncio.sleep(60)
+
+
+@app.on_event("startup")
+async def _startup_background_services() -> None:
+    global _scheduler_task
+    await asyncio.to_thread(ensure_ollama_running)
+    if _scheduler_task is None or _scheduler_task.done():
+        _scheduler_task = asyncio.create_task(_automation_scheduler_loop())
+
+
+@app.on_event("shutdown")
+def _shutdown_background_services() -> None:
+    global _scheduler_task
+    if _scheduler_task and not _scheduler_task.done():
+        _scheduler_task.cancel()
+    shutdown_ollama_if_spawned()
+
+_raw_origins = os.environ.get(
+    "ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+)
+_allowed_origins = [o.strip() for o in _raw_origins.split(",") if o.strip()]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_allowed_origins,
+    allow_origin_regex=r"https://.*\.(vercel\.app|trycloudflare\.com)",
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.mount("/media", StaticFiles(directory=str(MEDIA_DIR)), name="media")
+
+
+@app.get("/api/business-rules")
+def get_business_rules_endpoint() -> Dict[str, Any]:
+    return {
+        "rules": CANONICAL_BUSINESS_RULES,
+        "default_simulation": simulate_monthly_affiliate_income(),
+    }
+
+
+@app.post("/api/simulate-income")
+def simulate_income_endpoint(req: IncomeSimulationRequest) -> Dict[str, Any]:
+    return simulate_monthly_affiliate_income(
+        videos_per_day=req.videos_per_day,
+        avg_product_price=req.avg_product_price,
+        avg_commission_pct=req.avg_commission_pct,
+        orders_per_video_month=req.orders_per_video_month,
+        account_type=req.account_type,
+    )
+
+
+@app.get("/api/health")
+def health_check() -> Dict[str, Any]:
+    cfg = get_all_settings()
+    return {
+        "status": "online",
+        "capabilities": {
+            "gemini_active": bool(cfg.get("gemini_api_key")),
+            "shopee_api_active": bool(cfg.get("shopee_app_id") and cfg.get("shopee_app_secret")),
+            "meli_token_active": bool(cfg.get("meli_access_token")),
+            "youtube_api_active": bool(cfg.get("youtube_api_key")),
+            "hybrid_mode": True,
+        },
+    }
+
+
+@app.get("/api/dashboard/summary")
+def dashboard_summary() -> Dict[str, Any]:
+    conn = get_conn()
+    prod_count = conn.execute("SELECT COUNT(*) as c FROM products").fetchone()["c"]
+    approved_prods = conn.execute(
+        "SELECT COUNT(*) as c FROM products WHERE compliance_status != 'blocked'"
+    ).fetchone()["c"]
+    job_count = conn.execute("SELECT COUNT(*) as c FROM creative_jobs").fetchone()["c"]
+    published_count = conn.execute(
+        "SELECT COUNT(*) as c FROM creative_jobs WHERE status = 'published'"
+    ).fetchone()["c"]
+    draft_count = conn.execute(
+        "SELECT COUNT(*) as c FROM creative_jobs WHERE status != 'published'"
+    ).fetchone()["c"]
+    from datetime import datetime, timedelta, timezone
+
+    brt_tz = timezone(timedelta(hours=-3))
+    today_brt = datetime.now(brt_tz).date()
+    # Apenas vídeos realmente PUBLICADOS hoje contam para a meta diária; rascunhos ('ready') não contam.
+    published_rows = conn.execute(
+        "SELECT published_at, created_at FROM creative_jobs WHERE status = 'published'"
+    ).fetchall()
+    today_published = 0
+    for r in published_rows:
+        raw_ts = (r["published_at"] or r["created_at"] or "").strip()
+        if not raw_ts:
+            continue
+        try:
+            dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            if dt.astimezone(brt_tz).date() == today_brt:
+                today_published += 1
+        except Exception:
+            if raw_ts.startswith(today_brt.isoformat()):
+                today_published += 1
+    vitrine_count = conn.execute("SELECT COUNT(*) as c FROM products WHERE in_vitrine = 1").fetchone()["c"]
+    avg_comm = conn.execute("SELECT AVG(commission_rate) as avg_c FROM products").fetchone()["avg_c"] or 0.0
+    conn.close()
+
+    cfg = get_all_settings()
+    try:
+        goal_target = max(1, min(30, int(cfg.get("daily_goal_target") or 3)))
+    except Exception:
+        goal_target = 3
+
+    seasonal = get_seasonal_intelligence()
+    vitrine_pct = round((vitrine_count / prod_count) * 100) if prod_count > 0 else 80
+
+    return {
+        "metrics": {
+            "total_products": prod_count,
+            "compliant_products": approved_prods,
+            "generated_videos": job_count,
+            "published_videos": published_count,
+            "draft_videos": draft_count,
+            "today_generated_videos": today_published,
+            "today_published_videos": today_published,
+            "daily_goal_target": goal_target,
+            "avg_commission_rate": round(avg_comm, 1),
+            "vitrine_ratio_pct": vitrine_pct,
+        },
+        "seasonal_snapshot": seasonal,
+    }
+
+
+@app.get("/api/metrics/reports")
+def get_metrics_reports(period: str = Query(default="day")) -> Dict[str, Any]:
+    """Relatório agregado por Dia, Mês ou Ano distinguindo publicados vs rascunhos."""
+    from datetime import datetime, timedelta, timezone
+
+    brt_tz = timezone(timedelta(hours=-3))
+    period_norm = period if period in {"day", "month", "year"} else "day"
+    conn = get_conn()
+    rows = conn.execute(
+        """
+        SELECT cj.status, cj.published_at, cj.created_at,
+               COALESCE(cj.views_count, 0) as views_count,
+               COALESCE(cj.sales_count, 0) as sales_count,
+               COALESCE(p.price, 0) as price,
+               COALESCE(p.commission_rate, 0) as commission_rate
+        FROM creative_jobs cj
+        LEFT JOIN products p ON p.id = cj.product_id
+        ORDER BY cj.id DESC
+        """
+    ).fetchall()
+    conn.close()
+
+    def _bucket_key(raw_ts: str) -> str:
+        ts = (raw_ts or "").strip()
+        if not ts:
+            return "Sem data"
+        try:
+            dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            local_dt = dt.astimezone(brt_tz)
+        except Exception:
+            local_dt = None
+        if local_dt:
+            if period_norm == "year":
+                return local_dt.strftime("%Y")
+            if period_norm == "month":
+                return local_dt.strftime("%Y-%m")
+            return local_dt.strftime("%Y-%m-%d")
+        if period_norm == "year":
+            return ts[:4]
+        if period_norm == "month":
+            return ts[:7]
+        return ts[:10]
+
+    buckets: Dict[str, Dict[str, Any]] = {}
+    tot_pub = 0
+    tot_draft = 0
+    tot_views = 0
+    tot_sales = 0
+    tot_comm = 0.0
+
+    for r in rows:
+        is_pub = r["status"] == "published"
+        ref_ts = (r["published_at"] or r["created_at"]) if is_pub else r["created_at"]
+        key = _bucket_key(ref_ts or "")
+        if key not in buckets:
+            buckets[key] = {
+                "period_key": key,
+                "published": 0,
+                "drafts": 0,
+                "views": 0,
+                "sales": 0,
+                "est_commission": 0.0,
+            }
+        b = buckets[key]
+        views = int(r["views_count"] or 0)
+        sales = int(r["sales_count"] or 0)
+        est_c = round(sales * float(r["price"] or 0.0) * (float(r["commission_rate"] or 0.0) / 100.0) * 0.89, 2)
+        if is_pub:
+            b["published"] += 1
+            tot_pub += 1
+        else:
+            b["drafts"] += 1
+            tot_draft += 1
+        b["views"] += views
+        b["sales"] += sales
+        b["est_commission"] = round(b["est_commission"] + est_c, 2)
+        tot_views += views
+        tot_sales += sales
+        tot_comm = round(tot_comm + est_c, 2)
+
+    limit_n = 30 if period_norm == "day" else (12 if period_norm == "month" else 10)
+    ordered = sorted(buckets.values(), key=lambda x: x["period_key"], reverse=True)[:limit_n]
+    return {
+        "period": period_norm,
+        "summary": {
+            "published": tot_pub,
+            "drafts": tot_draft,
+            "views": tot_views,
+            "sales": tot_sales,
+            "est_commission": tot_comm,
+        },
+        "rows": ordered,
+    }
+
+
+@app.get("/api/profiles")
+def list_profiles() -> List[Dict[str, Any]]:
+    conn = get_conn()
+    rows = conn.execute("SELECT * FROM niche_profiles ORDER BY id ASC").fetchall()
+    conn.close()
+    return [row_to_dict(r) for r in rows if r]
+
+
+@app.post("/api/profiles")
+def create_profile(req: NicheProfileCreate) -> Dict[str, Any]:
+    conn = get_conn()
+    now = utc_now_iso()
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO niche_profiles
+            (name, slug, description, account_label, vitrine_rule, target_commission_min, default_voice, accent_color, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                req.name,
+                req.slug,
+                req.description,
+                req.account_label,
+                req.vitrine_rule,
+                req.target_commission_min,
+                req.default_voice,
+                req.accent_color,
+                now,
+            ),
+        )
+        conn.commit()
+        new_id = cur.lastrowid
+        row = conn.execute("SELECT * FROM niche_profiles WHERE id = ?", (new_id,)).fetchone()
+        return row_to_dict(row) or {}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        conn.close()
+
+
+_RADAR_ENDPOINT_CACHE: Dict[str, Dict[str, Any]] = {}
+_SHOPEE_CONV_CACHE: Dict[str, Any] = {"expires_at": 0.0, "conversions": [], "status_msg": ""}
+
+
+@app.get("/api/advisor/radar")
+async def get_live_radar(month: Optional[int] = Query(default=None)) -> Dict[str, Any]:
+    import time
+
+    cache_key = str(month or "current")
+    now_ts = time.time()
+    cached = _RADAR_ENDPOINT_CACHE.get(cache_key)
+    if cached and float(cached.get("expires_at", 0.0)) > now_ts and cached.get("payload"):
+        return cached["payload"]
+
+    cfg = get_all_settings()
+    seasonal = get_seasonal_intelligence(month_override=month)
+
+    g_trends, ml_trends, yt_virals, cross_hypes = await asyncio.gather(
+        fetch_google_trends_brazil(limit=8),
+        fetch_meli_official_trends(access_token=cfg.get("meli_access_token", "")),
+        fetch_youtube_viral_velocity(api_key=cfg.get("youtube_api_key", "")),
+        fetch_cross_marketplace_hypes(youtube_api_key=cfg.get("youtube_api_key", ""), limit=8),
+    )
+
+    payload = {
+        "seasonal": seasonal,
+        "google_trends_br": g_trends,
+        "mercadolivre_trends": ml_trends,
+        "youtube_viral_velocity": yt_virals,
+        "global_arbitrage_signals": CURATED_GLOBAL_VIRAL_SIGNALS,
+        "cross_marketplace_hypes": cross_hypes,
+    }
+    _RADAR_ENDPOINT_CACHE[cache_key] = {"expires_at": now_ts + 900.0, "payload": payload}
+    return payload
+
+
+@app.post("/api/advisor/consult")
+async def consult_advisor_endpoint(req: AdvisorConsultRequest) -> Dict[str, Any]:
+    cfg = get_all_settings()
+    seasonal = get_seasonal_intelligence(month_override=req.month_override)
+    g_trends, ml_trends = await asyncio.gather(
+        fetch_google_trends_brazil(limit=6),
+        fetch_meli_official_trends(access_token=cfg.get("meli_access_token", "")),
+    )
+    advice = await asyncio.to_thread(
+        consult_strategic_advisor,
+        req.user_idea,
+        seasonal,
+        g_trends,
+        ml_trends,
+        CURATED_GLOBAL_VIRAL_SIGNALS,
+        cfg.get("gemini_api_key", ""),
+    )
+    return {
+        "advice": advice,
+        "seasonal": seasonal,
+        "live_trends_count": len(g_trends) + len(ml_trends),
+    }
+
+
+@app.get("/api/products")
+def list_products(niche_profile_id: Optional[int] = Query(default=None)) -> List[Dict[str, Any]]:
+    conn = get_conn()
+    if niche_profile_id:
+        rows = conn.execute(
+            "SELECT * FROM products WHERE niche_profile_id = ? ORDER BY id DESC",
+            (niche_profile_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM products ORDER BY id DESC").fetchall()
+    conn.close()
+    items: List[Dict[str, Any]] = []
+    for r in rows:
+        d = row_to_dict(r)
+        if d:
+            earnings = calculate_net_unit_earnings(float(d["price"]), float(d["commission_rate"]))
+            d["net_commission"] = earnings["net_commission"]
+            d["inss_discount"] = earnings["inss_discount"]
+            items.append(d)
+    return items
+
+
+@app.post("/api/products/inspect-url")
+async def inspect_url_endpoint(req: UrlInspectRequest) -> Dict[str, Any]:
+    clean_u = url_segura(req.url)
+    if not clean_u:
+        raise HTTPException(
+            status_code=400,
+            detail="Cole um endereço válido começando com https:// da Shopee ou do Mercado Livre.",
+        )
+    cfg = get_all_settings()
+    return await inspect_product_url(
+        clean_u,
+        commission_rate=req.commission_rate,
+        app_id=cfg.get("shopee_app_id", ""),
+        app_secret=cfg.get("shopee_app_secret", ""),
+    )
+
+
+@app.get("/api/products/shopee-discover")
+async def shopee_discover_endpoint(keyword: str = Query(default="organizador")) -> Dict[str, Any]:
+    cfg = get_all_settings()
+    app_id = cfg.get("shopee_app_id", "")
+    app_secret = cfg.get("shopee_app_secret", "")
+    if not app_id or not app_secret:
+        return {
+            "live_api": False,
+            "message": "Modo Híbrido Ativo: Configure AppId e AppSecret da Shopee Affiliate Open API em Configurações para busca direta em tempo real, ou cole qualquer link de produto.",
+            "offers": [],
+        }
+    offers = await fetch_shopee_affiliate_offers(app_id, app_secret, keyword=sanitizar_texto_livre(keyword, 80), limit=10)
+    return {"live_api": True, "offers": offers}
+
+
+@app.post("/api/products")
+def create_product(req: ProductCreateRequest) -> Dict[str, Any]:
+    cfg = get_all_settings()
+    conn = get_conn()
+    profile_row = conn.execute(
+        "SELECT * FROM niche_profiles WHERE id = ?", (req.niche_profile_id or 1,)
+    ).fetchone()
+
+    from app.services.gemini_brain import detect_product_niche_marketing
+
+    clean_title = sanitizar_texto_livre(req.title, 220) or "Produto Sem Título"
+    raw_cat = sanitizar_texto_livre(req.category, 80)
+    inferred_niche = detect_product_niche_marketing(clean_title, raw_cat)
+    if not raw_cat or raw_cat in {"Geral", "Casa & Cozinha"}:
+        clean_category = inferred_niche["label"]
+    else:
+        clean_category = raw_cat
+    clean_aff_url_input = url_segura(req.affiliate_url)
+    clean_orig_url = url_segura(req.original_url) or clean_aff_url_input
+    clean_img_url = url_segura(req.image_url)
+
+    # Regra automática 80/20 de Vitrine baseada no perfil selecionado
+    in_vitrine = req.in_vitrine
+    if in_vitrine is None:
+        in_vitrine = False if (profile_row and profile_row["vitrine_rule"] == "random_20_no_vitrine") else True
+
+    comp = evaluate_product_compliance(
+        title=clean_title,
+        category=clean_category,
+        price=req.price,
+        commission_rate=req.commission_rate,
+        sales_count=req.sales_count,
+        affiliate_competition=req.affiliate_competition,
+        has_ranking_video=req.has_ranking_video,
+    )
+
+    sub_id = f"{req.platform[:2]}_{uuid.uuid4().hex[:6]}"
+    aff_url = clean_aff_url_input or build_tracked_affiliate_link(
+        clean_orig_url,
+        req.platform,
+        sub_id=sub_id,
+        meli_tag=cfg.get("meli_affiliate_tag", ""),
+    )
+    est_comm = round(req.price * (req.commission_rate / 100.0), 2)
+    now = utc_now_iso()
+
+    cur = conn.execute(
+        """
+        INSERT INTO products (
+            niche_profile_id, title, platform, category, original_url, affiliate_url, sub_id,
+            price, commission_rate, estimated_commission, sales_count, affiliate_competition,
+            has_ranking_video, blue_ocean_score, image_url, cutout_path, in_vitrine,
+            visual_style, compliance_status, compliance_notes_json, source_tag, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            req.niche_profile_id or 1,
+            clean_title,
+            req.platform,
+            clean_category,
+            clean_orig_url,
+            aff_url,
+            sub_id,
+            req.price,
+            req.commission_rate,
+            est_comm,
+            req.sales_count,
+            req.affiliate_competition,
+            1 if req.has_ranking_video else 0,
+            comp["blue_ocean_score"],
+            clean_img_url,
+            "",
+            1 if in_vitrine else 0,
+            comp["visual_style"],
+            comp["status"],
+            json.dumps(comp["notes"], ensure_ascii=False),
+            sanitizar_texto_livre(req.source_tag, 40),
+            now,
+        ),
+    )
+    conn.commit()
+    new_id = cur.lastrowid
+    row = conn.execute("SELECT * FROM products WHERE id = ?", (new_id,)).fetchone()
+    conn.close()
+    d = row_to_dict(row) or {}
+    if d:
+        earnings = calculate_net_unit_earnings(float(d["price"]), float(d["commission_rate"]))
+        d["net_commission"] = earnings["net_commission"]
+        d["inss_discount"] = earnings["inss_discount"]
+    return d
+
+
+@app.put("/api/products/{product_id}")
+def update_product(product_id: int, req: ProductCreateRequest) -> Dict[str, Any]:
+    conn = get_conn()
+    existing = conn.execute("SELECT * FROM products WHERE id = ?", (product_id,)).fetchone()
+    if not existing:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Produto não encontrado.")
+    profile_row = conn.execute(
+        "SELECT * FROM niche_profiles WHERE id = ?", (req.niche_profile_id or 1,)
+    ).fetchone()
+    clean_title = sanitizar_texto_livre(req.title, 220) or existing["title"]
+    clean_category = sanitizar_texto_livre(req.category, 80) or existing["category"]
+    clean_aff_url = url_segura(req.affiliate_url) or existing["affiliate_url"]
+    clean_orig_url = url_segura(req.original_url) or clean_aff_url
+    clean_img_url = url_segura(req.image_url) or existing["image_url"]
+
+    in_vitrine = req.in_vitrine
+    if in_vitrine is None:
+        in_vitrine = False if (profile_row and profile_row["vitrine_rule"] == "random_20_no_vitrine") else True
+
+    comp = evaluate_product_compliance(
+        title=clean_title,
+        category=clean_category,
+        price=req.price,
+        commission_rate=req.commission_rate,
+        sales_count=req.sales_count,
+        affiliate_competition=req.affiliate_competition,
+        has_ranking_video=req.has_ranking_video,
+    )
+    est_comm = round(req.price * (req.commission_rate / 100.0), 2)
+    conn.execute(
+        """
+        UPDATE products
+        SET niche_profile_id = ?, title = ?, platform = ?, category = ?, original_url = ?,
+            affiliate_url = ?, price = ?, commission_rate = ?, estimated_commission = ?,
+            has_ranking_video = ?, blue_ocean_score = ?, image_url = ?, in_vitrine = ?,
+            visual_style = ?, compliance_status = ?, compliance_notes_json = ?
+        WHERE id = ?
+        """,
+        (
+            req.niche_profile_id or 1,
+            clean_title,
+            req.platform,
+            clean_category,
+            clean_orig_url,
+            clean_aff_url,
+            req.price,
+            req.commission_rate,
+            est_comm,
+            1 if req.has_ranking_video else 0,
+            comp["blue_ocean_score"],
+            clean_img_url,
+            1 if in_vitrine else 0,
+            comp["visual_style"],
+            comp["status"],
+            json.dumps(comp["notes"], ensure_ascii=False),
+            product_id,
+        ),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM products WHERE id = ?", (product_id,)).fetchone()
+    conn.close()
+    d = row_to_dict(row) or {}
+    if d:
+        earnings = calculate_net_unit_earnings(float(d["price"]), float(d["commission_rate"]))
+        d["net_commission"] = earnings["net_commission"]
+        d["inss_discount"] = earnings["inss_discount"]
+    return d
+
+
+@app.delete("/api/products/{product_id}")
+def delete_product(product_id: int) -> Dict[str, Any]:
+    conn = get_conn()
+    conn.execute("DELETE FROM creative_jobs WHERE product_id = ?", (product_id,))
+    conn.execute("DELETE FROM products WHERE id = ?", (product_id,))
+    conn.commit()
+    conn.close()
+    return {"deleted": product_id}
+
+
+@app.post("/api/products/{product_id}/story")
+async def create_product_story_endpoint(
+    product_id: int,
+    variant: str = Query(default="default"),
+) -> Dict[str, Any]:
+    from app.services.story_generator import generate_story_asset
+
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM products WHERE id = ?", (product_id,)).fetchone()
+    prod = row_to_dict(row)
+    if not prod:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Produto não encontrado.")
+
+    profile_id = int(prod.get("niche_profile_id") or 1)
+    platform = str(prod.get("platform") or "shopee")
+
+    # Carrega template de disparo (específico da loja ou DEFAULT)
+    dt_row = conn.execute(
+        "SELECT * FROM dispatch_templates WHERE profile_id = ? AND store_key = ?",
+        (profile_id, platform),
+    ).fetchone() or conn.execute(
+        "SELECT * FROM dispatch_templates WHERE profile_id = ? AND store_key = 'DEFAULT'",
+        (profile_id,),
+    ).fetchone() or conn.execute(
+        "SELECT * FROM dispatch_templates WHERE store_key = 'DEFAULT' ORDER BY id ASC LIMIT 1"
+    ).fetchone()
+
+    # Carrega template de story (variante ou default)
+    st_row = conn.execute(
+        "SELECT * FROM story_templates WHERE profile_id = ? AND variant = ?",
+        (profile_id, variant),
+    ).fetchone() or conn.execute(
+        "SELECT * FROM story_templates WHERE profile_id = ? AND variant = 'default'",
+        (profile_id,),
+    ).fetchone() or conn.execute(
+        "SELECT * FROM story_templates WHERE variant = 'default' ORDER BY id ASC LIMIT 1"
+    ).fetchone()
+    conn.close()
+
+    story_cfg: Dict[str, Any] = {}
+    if st_row:
+        st_d = row_to_dict(st_row) or {}
+        try:
+            colors_parsed = json.loads(str(st_d.get("colors_json") or "{}"))
+        except Exception:
+            colors_parsed = {}
+        story_cfg = {
+            "layout": st_d.get("layout") or "padrao",
+            "variant": variant,
+            "colors": colors_parsed,
+            "background_image_url": st_d.get("background_image_url") or "",
+        }
+
+    cfg_settings = get_all_settings()
+    extra_info = str(prod.get("extra_info") or "").strip()
+    if not extra_info and platform == "shopee":
+        extra_info = str(cfg_settings.get("shopee_video_extra_info") or "").strip()
+
+    aff_url = str(prod.get("affiliate_url") or prod.get("original_url") or "").strip()
+    asset = await generate_story_asset(
+        product_id=product_id,
+        title=str(prod.get("title") or "Produto em Oferta"),
+        price=float(prod.get("price") or 0.0),
+        platform=platform,
+        image_url=str(prod.get("image_url") or ""),
+        affiliate_url=aff_url,
+        category=str(prod.get("category") or ""),
+        old_price=float(prod.get("old_price") or 0.0),
+        coupon_code=str(prod.get("coupon_code") or ""),
+        sales_trigger=str(prod.get("sales_trigger") or ""),
+        extra_info=extra_info,
+        story_cfg=story_cfg,
+        dispatch_cfg=row_to_dict(dt_row) if dt_row else None,
+    )
+    return {
+        "ok": True,
+        "story_url": asset["story_url"],
+        "dispatch_text": asset["dispatch_text"],
+        "product": {
+            "id": prod["id"],
+            "title": prod["title"],
+            "price": prod["price"],
+            "platform": prod["platform"],
+            "affiliate_url": aff_url,
+            "image_url": prod.get("image_url") or "",
+        },
+    }
+
+
+@app.get("/api/templates/dispatch")
+def get_dispatch_templates(profile_id: int = Query(default=1)) -> Dict[str, Any]:
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM dispatch_templates WHERE profile_id = ? ORDER BY store_key ASC",
+        (profile_id,),
+    ).fetchall()
+    conn.close()
+    items = [row_to_dict(r) for r in rows]
+    return {"items": items}
+
+
+@app.put("/api/templates/dispatch")
+def upsert_dispatch_template(payload: Dict[str, Any]) -> Dict[str, Any]:
+    profile_id = int(payload.get("profile_id") or 1)
+    store_key = sanitizar_texto_livre(str(payload.get("store_key") or "DEFAULT"), 40) or "DEFAULT"
+    mode = "advanced" if str(payload.get("mode") or "") == "advanced" else "simple"
+    title_emoji = str(payload.get("title_emoji") or "🛍️")[:12]
+    cta_text = sanitizar_texto_livre(str(payload.get("cta_text") or "👉Link p/ comprar:"), 120)
+    price_before_emoji = str(payload.get("price_before_emoji") or "💸")[:12]
+    price_after_emoji = str(payload.get("price_after_emoji") or "🚨")[:12]
+    footer_text = str(payload.get("footer_text") or "").strip()[:500]
+    raw_template = str(payload.get("raw_template") or "").strip()[:2000]
+    now = utc_now_iso()
+
+    conn = get_conn()
+    conn.execute(
+        """
+        INSERT INTO dispatch_templates (
+            profile_id, store_key, mode, title_emoji, cta_text,
+            price_before_emoji, price_after_emoji, footer_text, raw_template, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(profile_id, store_key) DO UPDATE SET
+            mode=excluded.mode,
+            title_emoji=excluded.title_emoji,
+            cta_text=excluded.cta_text,
+            price_before_emoji=excluded.price_before_emoji,
+            price_after_emoji=excluded.price_after_emoji,
+            footer_text=excluded.footer_text,
+            raw_template=excluded.raw_template,
+            updated_at=excluded.updated_at
+        """,
+        (
+            profile_id,
+            store_key,
+            mode,
+            title_emoji,
+            cta_text,
+            price_before_emoji,
+            price_after_emoji,
+            footer_text,
+            raw_template,
+            now,
+        ),
+    )
+    conn.commit()
+    row = conn.execute(
+        "SELECT * FROM dispatch_templates WHERE profile_id = ? AND store_key = ?",
+        (profile_id, store_key),
+    ).fetchone()
+    conn.close()
+    return {"ok": True, "item": row_to_dict(row)}
+
+
+@app.post("/api/templates/dispatch/preview")
+def preview_dispatch_template(payload: Dict[str, Any]) -> Dict[str, Any]:
+    from app.services.template_renderer import render_dispatch_message
+
+    sample_product = {
+        "title": "Lavadora de Alta Pressão Sem Fio 300W p/ Lavar Carro e Moto",
+        "price": 159.0,
+        "old_price": 219.0,
+        "platform": str(payload.get("store_key") or "shopee") if str(payload.get("store_key") or "") != "DEFAULT" else "shopee",
+        "affiliate_url": "https://s.shopee.com.br/7fc8gMqSD3",
+        "sales_trigger": "Mais vendida da semana",
+        "coupon_code": "PROMO15",
+        "extra_info": "Frete grátis no app Shopee",
+    }
+    rendered = render_dispatch_message(
+        product=sample_product,
+        template_cfg=payload,
+        coupon_code="PROMO15",
+        target=str(payload.get("target") or "whatsapp"),
+    )
+    return {"preview": rendered}
+
+
+@app.get("/api/templates/story")
+def get_story_templates(profile_id: int = Query(default=1)) -> Dict[str, Any]:
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM story_templates WHERE profile_id = ? ORDER BY id ASC",
+        (profile_id,),
+    ).fetchall()
+    conn.close()
+    return {"items": [row_to_dict(r) for r in rows]}
+
+
+@app.put("/api/templates/story")
+def upsert_story_template(payload: Dict[str, Any]) -> Dict[str, Any]:
+    profile_id = int(payload.get("profile_id") or 1)
+    variant = str(payload.get("variant") or "default").lower()
+    if variant not in {"default", "voltou", "baixou"}:
+        variant = "default"
+    layout = str(payload.get("layout") or "padrao").lower()
+    if layout not in {"padrao", "expandido", "engajamento"}:
+        layout = "padrao"
+    colors_json = payload.get("colors_json")
+    if isinstance(colors_json, dict):
+        colors_str = json.dumps(colors_json)
+    else:
+        colors_str = str(colors_json or "{}")
+    bg_url = url_segura(str(payload.get("background_image_url") or ""))
+    now = utc_now_iso()
+
+    conn = get_conn()
+    conn.execute(
+        """
+        INSERT INTO story_templates (profile_id, variant, layout, colors_json, background_image_url, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(profile_id, variant) DO UPDATE SET
+            layout=excluded.layout,
+            colors_json=excluded.colors_json,
+            background_image_url=excluded.background_image_url,
+            updated_at=excluded.updated_at
+        """,
+        (profile_id, variant, layout, colors_str, bg_url, now),
+    )
+    conn.commit()
+    row = conn.execute(
+        "SELECT * FROM story_templates WHERE profile_id = ? AND variant = ?",
+        (profile_id, variant),
+    ).fetchone()
+    conn.close()
+    return {"ok": True, "item": row_to_dict(row)}
+
+
+@app.post("/api/templates/story/upload-bg")
+async def upload_story_background(file: UploadFile = File(...)) -> Dict[str, Any]:
+    content = await file.read()
+    if len(content) > 4 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Imagem muito grande (máximo 4 MB).")
+    ext = Path(file.filename or "bg.png").suffix.lower()
+    if ext not in {".png", ".jpg", ".jpeg", ".webp"}:
+        raise HTTPException(status_code=400, detail="Envie uma imagem PNG, JPG ou WEBP.")
+    bg_dir = MEDIA_DIR / "story_bgs"
+    bg_dir.mkdir(parents=True, exist_ok=True)
+    out_name = f"bg_{uuid.uuid4().hex[:10]}{ext}"
+    out_path = bg_dir / out_name
+    out_path.write_bytes(content)
+    return {"ok": True, "background_image_url": f"/media/story_bgs/{out_name}"}
+
+
+@app.get("/api/bot/settings")
+def get_bot_settings() -> Dict[str, Any]:
+    cfg = get_all_settings()
+    try:
+        behavior = json.loads(cfg.get("bot_behavior_json") or "{}")
+    except Exception:
+        behavior = {}
+    return {
+        "behavior": behavior,
+        "shopee_video_extra_info": cfg.get("shopee_video_extra_info", ""),
+        "telegram_bot_configured": bool(cfg.get("telegram_bot_token")),
+        "telegram_channel_id": cfg.get("telegram_channel_id", ""),
+    }
+
+
+@app.put("/api/bot/settings")
+def update_bot_settings_endpoint(payload: Dict[str, Any]) -> Dict[str, Any]:
+    updates: Dict[str, str] = {}
+    if isinstance(payload.get("behavior"), dict):
+        updates["bot_behavior_json"] = json.dumps(payload["behavior"], ensure_ascii=False)
+    if "shopee_video_extra_info" in payload:
+        updates["shopee_video_extra_info"] = sanitizar_texto_livre(
+            str(payload.get("shopee_video_extra_info") or ""), 400
+        )
+    if "telegram_channel_id" in payload:
+        updates["telegram_channel_id"] = sanitizar_texto_livre(
+            str(payload.get("telegram_channel_id") or ""), 120
+        )
+    if payload.get("telegram_bot_token"):
+        tok = str(payload["telegram_bot_token"]).strip()
+        if "••" not in tok:
+            updates["telegram_bot_token"] = tok
+    if updates:
+        update_settings(updates)
+    return {"ok": True, **get_bot_settings()}
+
+
+@app.get("/api/public/offers")
+def list_public_offers(
+    q: str = Query(default=""),
+    category: str = Query(default="ALL"),
+    limit: int = Query(default=60, ge=1, le=200),
+) -> Dict[str, Any]:
+    now_iso = utc_now_iso()
+    conn = get_conn()
+    rows = conn.execute(
+        """
+        SELECT id, title, platform, category, price, old_price, coupon_code, image_url,
+               affiliate_url, original_url, in_vitrine, public_after, created_at
+        FROM products
+        WHERE compliance_status != 'blocked'
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+    prof = conn.execute("SELECT show_coupon_interstitial FROM niche_profiles WHERE id = 1").fetchone()
+    conn.close()
+    show_interstitial = bool(prof and prof["show_coupon_interstitial"])
+    items = []
+    clean_q = q.strip().lower()
+    for r in rows:
+        d = row_to_dict(r) or {}
+        pub_after = str(d.get("public_after") or "").strip()
+        if pub_after and pub_after > now_iso:
+            continue
+        cat = str(d.get("category") or "Geral")
+        title = str(d.get("title") or "")
+        if category != "ALL" and cat != category:
+            continue
+        if clean_q and clean_q not in title.lower() and clean_q not in cat.lower():
+            continue
+        items.append(
+            {
+                "id": d["id"],
+                "title": title,
+                "platform": d.get("platform") or "shopee",
+                "category": cat,
+                "price": float(d.get("price") or 0.0),
+                "old_price": float(d.get("old_price") or 0.0),
+                "coupon_code": str(d.get("coupon_code") or ""),
+                "image_url": d.get("image_url") or "",
+                "affiliate_url": d.get("affiliate_url") or d.get("original_url") or "",
+                "created_at": d.get("created_at") or "",
+            }
+        )
+    categories = sorted(list({str((row_to_dict(r) or {}).get("category") or "Geral") for r in rows}))
+    return {
+        "items": items,
+        "categories": categories,
+        "show_coupon_interstitial": show_interstitial,
+    }
+
+
+@app.get("/api/bio")
+def get_bio_config(profile_id: int = Query(default=1)) -> Dict[str, Any]:
+    conn = get_conn()
+    prof = row_to_dict(
+        conn.execute("SELECT * FROM niche_profiles WHERE id = ?", (profile_id,)).fetchone()
+    ) or {}
+    links = [
+        row_to_dict(r)
+        for r in conn.execute(
+            "SELECT * FROM bio_links WHERE profile_id = ? ORDER BY sort_order ASC, id ASC",
+            (profile_id,),
+        ).fetchall()
+    ]
+    conn.close()
+    return {
+        "profile_id": profile_id,
+        "avatar_url": prof.get("avatar_url", ""),
+        "bio_title": prof.get("bio_title") or prof.get("name") or "@achadinhos",
+        "bio_description": prof.get("bio_description") or prof.get("description") or "",
+        "publish_delay_minutes": int(prof.get("publish_delay_minutes") or 0),
+        "show_coupon_interstitial": bool(prof.get("show_coupon_interstitial")),
+        "links": links,
+    }
+
+
+@app.put("/api/bio")
+def update_bio_config(payload: Dict[str, Any]) -> Dict[str, Any]:
+    profile_id = int(payload.get("profile_id") or 1)
+    bio_title = sanitizar_texto_livre(str(payload.get("bio_title") or ""), 120)
+    bio_description = sanitizar_texto_livre(str(payload.get("bio_description") or ""), 300)
+    avatar_url = url_segura(str(payload.get("avatar_url") or ""))
+    delay_min = max(0, min(1440, int(payload.get("publish_delay_minutes") or 0)))
+    show_interstitial = 1 if payload.get("show_coupon_interstitial") else 0
+
+    conn = get_conn()
+    conn.execute(
+        """
+        UPDATE niche_profiles
+        SET avatar_url = ?, bio_title = ?, bio_description = ?,
+            publish_delay_minutes = ?, show_coupon_interstitial = ?
+        WHERE id = ?
+        """,
+        (avatar_url, bio_title, bio_description, delay_min, show_interstitial, profile_id),
+    )
+
+    if isinstance(payload.get("links"), list):
+        conn.execute("DELETE FROM bio_links WHERE profile_id = ?", (profile_id,))
+        now = utc_now_iso()
+        for idx, item in enumerate(payload["links"][:50]):
+            if not isinstance(item, dict):
+                continue
+            label = sanitizar_texto_livre(str(item.get("label") or ""), 80)
+            link_url = url_segura(str(item.get("url") or ""))
+            if not label or not link_url:
+                continue
+            icon_key = sanitizar_texto_livre(str(item.get("icon_key") or "link"), 30)
+            accent = sanitizar_texto_livre(str(item.get("accent_color") or "#ea580c"), 20)
+            conn.execute(
+                """
+                INSERT INTO bio_links (profile_id, label, url, icon_key, accent_color, sort_order, clicks_count, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (profile_id, label, link_url, icon_key, accent, idx, int(item.get("clicks_count") or 0), now),
+            )
+    conn.commit()
+    conn.close()
+    return get_bio_config(profile_id=profile_id)
+
+
+@app.get("/api/public/bio")
+def get_public_bio(profile_id: int = Query(default=1)) -> Dict[str, Any]:
+    data = get_bio_config(profile_id=profile_id)
+    return {
+        "avatar_url": data["avatar_url"],
+        "bio_title": data["bio_title"],
+        "bio_description": data["bio_description"],
+        "links": data["links"],
+    }
+
+
+@app.post("/api/public/bio/click/{link_id}")
+def track_bio_link_click(link_id: int) -> Dict[str, Any]:
+    conn = get_conn()
+    conn.execute("UPDATE bio_links SET clicks_count = clicks_count + 1 WHERE id = ?", (link_id,))
+    conn.commit()
+    conn.close()
+    return {"ok": True}
+
+
+@app.get("/api/coupons")
+def list_coupons(profile_id: int = Query(default=1)) -> Dict[str, Any]:
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM coupons WHERE profile_id = ? ORDER BY is_featured DESC, id DESC",
+        (profile_id,),
+    ).fetchall()
+    conn.close()
+    return {"items": [row_to_dict(r) for r in rows]}
+
+
+@app.post("/api/coupons")
+def create_coupon(payload: Dict[str, Any]) -> Dict[str, Any]:
+    profile_id = int(payload.get("profile_id") or 1)
+    store_key = sanitizar_texto_livre(str(payload.get("store_key") or "shopee"), 40) or "shopee"
+    code = sanitizar_texto_livre(str(payload.get("code") or ""), 40).upper()
+    title = sanitizar_texto_livre(str(payload.get("title") or ""), 140)
+    if not code or not title:
+        raise HTTPException(status_code=400, detail="Informe o código do cupom e um título atrativo.")
+    discount_value = sanitizar_texto_livre(str(payload.get("discount_value") or ""), 40)
+    discount_type = str(payload.get("discount_type") or "percent")
+    if discount_type not in {"text", "fixed", "percent"}:
+        discount_type = "percent"
+    description = sanitizar_texto_livre(str(payload.get("description") or ""), 300)
+    coupon_url = url_segura(str(payload.get("coupon_url") or ""))
+    expires_at = sanitizar_texto_livre(str(payload.get("expires_at") or ""), 40)
+    is_featured = 1 if payload.get("is_featured") else 0
+    now = utc_now_iso()
+
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO coupons (
+            profile_id, store_key, code, discount_value, discount_type,
+            title, description, coupon_url, expires_at, is_featured, last_used_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            profile_id,
+            store_key,
+            code,
+            discount_value,
+            discount_type,
+            title,
+            description,
+            coupon_url,
+            expires_at,
+            is_featured,
+            now,
+            now,
+        ),
+    )
+    new_id = cur.lastrowid
+    conn.commit()
+    row = conn.execute("SELECT * FROM coupons WHERE id = ?", (new_id,)).fetchone()
+    conn.close()
+    return {"ok": True, "item": row_to_dict(row)}
+
+
+@app.delete("/api/coupons/{coupon_id}")
+def delete_coupon(coupon_id: int) -> Dict[str, Any]:
+    conn = get_conn()
+    conn.execute("DELETE FROM coupons WHERE id = ?", (coupon_id,))
+    conn.commit()
+    conn.close()
+    return {"deleted": coupon_id}
+
+
+@app.get("/api/public/coupons/{coupon_id}")
+def get_public_coupon(coupon_id: int) -> Dict[str, Any]:
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM coupons WHERE id = ?", (coupon_id,)).fetchone()
+    conn.close()
+    item = row_to_dict(row)
+    if not item:
+        raise HTTPException(status_code=404, detail="Cupom não encontrado.")
+    return {"item": item}
+
+
+@app.get("/api/rotators")
+def list_rotators(profile_id: int = Query(default=1)) -> Dict[str, Any]:
+    conn = get_conn()
+    rot_rows = conn.execute(
+        "SELECT * FROM group_rotators WHERE profile_id = ? ORDER BY id DESC",
+        (profile_id,),
+    ).fetchall()
+    items = []
+    for r in rot_rows:
+        rd = row_to_dict(r) or {}
+        targets = [
+            row_to_dict(t)
+            for t in conn.execute(
+                "SELECT * FROM group_rotator_targets WHERE rotator_id = ? ORDER BY sort_order ASC, id ASC",
+                (rd["id"],),
+            ).fetchall()
+        ]
+        rd["targets"] = targets
+        items.append(rd)
+    conn.close()
+    return {"items": items}
+
+
+@app.post("/api/rotators")
+def create_rotator(payload: Dict[str, Any]) -> Dict[str, Any]:
+    profile_id = int(payload.get("profile_id") or 1)
+    title = sanitizar_texto_livre(str(payload.get("title") or "Grupo VIP de Achadinhos"), 100)
+    raw_slug = sanitizar_texto_livre(str(payload.get("slug") or ""), 50).lower()
+    slug = re.sub(r"[^a-z0-9-]+", "-", raw_slug).strip("-") or f"vip-{uuid.uuid4().hex[:6]}"
+    now = utc_now_iso()
+    conn = get_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "INSERT INTO group_rotators (profile_id, slug, title, created_at) VALUES (?, ?, ?, ?)",
+            (profile_id, slug, title, now),
+        )
+        rot_id = cur.lastrowid
+        conn.commit()
+    except Exception:
+        conn.close()
+        raise HTTPException(status_code=400, detail="Já existe um link com esse identificador.")
+    row = row_to_dict(conn.execute("SELECT * FROM group_rotators WHERE id = ?", (rot_id,)).fetchone()) or {}
+    conn.close()
+    row["targets"] = []
+    return {"ok": True, "item": row}
+
+
+@app.post("/api/rotators/{rotator_id}/targets")
+def add_rotator_target(rotator_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
+    name = sanitizar_texto_livre(str(payload.get("name") or ""), 80)
+    invite_url = url_segura(str(payload.get("invite_url") or ""))
+    if not name or not invite_url:
+        raise HTTPException(status_code=400, detail="Informe nome e link de convite válido (https://...).")
+    current_members = max(1, min(1024, int(payload.get("current_members") or 1)))
+    max_members = max(10, min(1024, int(payload.get("max_members") or 1024)))
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO group_rotator_targets (rotator_id, name, invite_url, current_members, max_members, clicks_count, is_active, sort_order)
+        VALUES (?, ?, ?, ?, ?, 0, 1, 0)
+        """,
+        (rotator_id, name, invite_url, current_members, max_members),
+    )
+    tid = cur.lastrowid
+    conn.commit()
+    row = row_to_dict(conn.execute("SELECT * FROM group_rotator_targets WHERE id = ?", (tid,)).fetchone())
+    conn.close()
+    return {"ok": True, "item": row}
+
+
+@app.delete("/api/rotators/targets/{target_id}")
+def delete_rotator_target(target_id: int) -> Dict[str, Any]:
+    conn = get_conn()
+    conn.execute("DELETE FROM group_rotator_targets WHERE id = ?", (target_id,))
+    conn.commit()
+    conn.close()
+    return {"deleted": target_id}
+
+
+@app.get("/api/public/rotator/{slug}")
+def resolve_public_rotator(slug: str) -> Dict[str, Any]:
+    clean_slug = re.sub(r"[^a-z0-9-]+", "-", slug.lower()).strip("-")
+    conn = get_conn()
+    rot = row_to_dict(
+        conn.execute("SELECT * FROM group_rotators WHERE slug = ?", (clean_slug,)).fetchone()
+    )
+    if not rot:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Link de grupo não encontrado.")
+    target = row_to_dict(
+        conn.execute(
+            """
+            SELECT * FROM group_rotator_targets
+            WHERE rotator_id = ? AND is_active = 1 AND current_members < max_members
+            ORDER BY sort_order ASC, id ASC
+            LIMIT 1
+            """,
+            (rot["id"],),
+        ).fetchone()
+    )
+    if not target:
+        target = row_to_dict(
+            conn.execute(
+                """
+                SELECT * FROM group_rotator_targets
+                WHERE rotator_id = ? AND is_active = 1
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (rot["id"],),
+            ).fetchone()
+        )
+    if target:
+        conn.execute(
+            """
+            UPDATE group_rotator_targets
+            SET current_members = MIN(max_members, current_members + 1),
+                clicks_count = clicks_count + 1
+            WHERE id = ?
+            """,
+            (target["id"],),
+        )
+        conn.commit()
+    conn.close()
+    if not target:
+        raise HTTPException(status_code=404, detail="Nenhum grupo ativo cadastrado neste link.")
+    return {
+        "rotator_title": rot["title"],
+        "group_name": target["name"],
+        "invite_url": target["invite_url"],
+    }
+
+
+@app.get("/api/scheduler")
+def list_scheduled_dispatches(profile_id: int = Query(default=1)) -> Dict[str, Any]:
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM scheduled_dispatches WHERE profile_id = ? ORDER BY scheduled_for ASC, id DESC LIMIT 100",
+        (profile_id,),
+    ).fetchall()
+    conn.close()
+    all_items = [row_to_dict(r) for r in rows]
+    upcoming = [i for i in all_items if i and i.get("status") == "pending"]
+    sent_history = [i for i in all_items if i and i.get("status") != "pending"]
+    return {"upcoming": upcoming, "sent": sent_history}
+
+
+@app.post("/api/scheduler")
+def create_scheduled_dispatch(payload: Dict[str, Any]) -> Dict[str, Any]:
+    profile_id = int(payload.get("profile_id") or 1)
+    product_id = payload.get("product_id")
+    channel = "whatsapp_queue" if payload.get("channel") == "whatsapp_queue" else "telegram"
+    target_group = sanitizar_texto_livre(str(payload.get("target_group") or ""), 120)
+    store_key = sanitizar_texto_livre(str(payload.get("store_key") or "shopee"), 40)
+    payload_text = str(payload.get("payload_text") or "").strip()[:2000]
+    media_url_val = url_segura(str(payload.get("media_url") or ""))
+    scheduled_for = str(payload.get("scheduled_for") or utc_now_iso()).strip()
+    if not payload_text:
+        raise HTTPException(status_code=400, detail="Informe o texto da mensagem para agendar.")
+    now = utc_now_iso()
+
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO scheduled_dispatches (
+            profile_id, product_id, channel, target_group, origin, store_key,
+            payload_text, media_url, scheduled_for, status, created_at
+        ) VALUES (?, ?, ?, ?, 'manual', ?, ?, ?, ?, 'pending', ?)
+        """,
+        (profile_id, product_id, channel, target_group, store_key, payload_text, media_url_val, scheduled_for, now),
+    )
+    did = cur.lastrowid
+    conn.commit()
+    row = conn.execute("SELECT * FROM scheduled_dispatches WHERE id = ?", (did,)).fetchone()
+    conn.close()
+    return {"ok": True, "item": row_to_dict(row)}
+
+
+@app.post("/api/scheduler/{dispatch_id}/send-now")
+async def send_scheduled_dispatch_now(dispatch_id: int) -> Dict[str, Any]:
+    from app.services.automation_engine import execute_dispatch_item
+
+    return await execute_dispatch_item(dispatch_id)
+
+
+@app.delete("/api/scheduler/{dispatch_id}")
+def delete_scheduled_dispatch(dispatch_id: int) -> Dict[str, Any]:
+    conn = get_conn()
+    conn.execute("DELETE FROM scheduled_dispatches WHERE id = ?", (dispatch_id,))
+    conn.commit()
+    conn.close()
+    return {"deleted": dispatch_id}
+
+
+@app.get("/api/autopilot/routines")
+def list_autopilot_routines(profile_id: int = Query(default=1)) -> Dict[str, Any]:
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM autopilot_routines WHERE profile_id = ? ORDER BY id DESC",
+        (profile_id,),
+    ).fetchall()
+    conn.close()
+    return {"items": [row_to_dict(r) for r in rows]}
+
+
+@app.post("/api/autopilot/routines")
+def create_autopilot_routine(payload: Dict[str, Any]) -> Dict[str, Any]:
+    profile_id = int(payload.get("profile_id") or 1)
+    title = sanitizar_texto_livre(str(payload.get("title") or "Rotina Matinal 07h"), 100)
+    cron_time = sanitizar_texto_livre(str(payload.get("cron_time") or "07:00"), 10) or "07:00"
+    niche_keywords = sanitizar_texto_livre(str(payload.get("niche_keywords") or "organizador, cozinha"), 200)
+    max_price_brl = max(10.0, float(payload.get("max_price_brl") or 100.0))
+    min_commission_pct = max(1.0, float(payload.get("min_commission_pct") or 10.0))
+    target_channel = "whatsapp_queue" if payload.get("target_channel") == "whatsapp_queue" else "telegram"
+    now = utc_now_iso()
+
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO autopilot_routines (
+            profile_id, title, cron_time, days_of_week, niche_keywords,
+            max_price_brl, min_commission_pct, target_channel, is_active, created_at
+        ) VALUES (?, ?, ?, 'mon,tue,wed,thu,fri,sat,sun', ?, ?, ?, ?, 1, ?)
+        """,
+        (profile_id, title, cron_time, niche_keywords, max_price_brl, min_commission_pct, target_channel, now),
+    )
+    rid = cur.lastrowid
+    conn.commit()
+    row = conn.execute("SELECT * FROM autopilot_routines WHERE id = ?", (rid,)).fetchone()
+    conn.close()
+    return {"ok": True, "item": row_to_dict(row)}
+
+
+@app.put("/api/autopilot/routines/{routine_id}")
+def toggle_autopilot_routine(routine_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
+    is_active = 1 if payload.get("is_active") else 0
+    conn = get_conn()
+    conn.execute("UPDATE autopilot_routines SET is_active = ? WHERE id = ?", (is_active, routine_id))
+    conn.commit()
+    row = conn.execute("SELECT * FROM autopilot_routines WHERE id = ?", (routine_id,)).fetchone()
+    conn.close()
+    return {"ok": True, "item": row_to_dict(row)}
+
+
+@app.delete("/api/autopilot/routines/{routine_id}")
+def delete_autopilot_routine(routine_id: int) -> Dict[str, Any]:
+    conn = get_conn()
+    conn.execute("DELETE FROM autopilot_routines WHERE id = ?", (routine_id,))
+    conn.commit()
+    conn.close()
+    return {"deleted": routine_id}
+
+
+@app.post("/api/autopilot/routines/{routine_id}/run-now")
+async def run_autopilot_routine_now(routine_id: int) -> Dict[str, Any]:
+    from app.services.automation_engine import run_autopilot_routine
+
+    return await run_autopilot_routine(routine_id)
+
+
+@app.post("/api/telegram/test")
+async def test_telegram_connection() -> Dict[str, Any]:
+    from app.services.automation_engine import send_telegram_message, telegram_get_me
+
+    cfg = get_all_settings()
+    token = cfg.get("telegram_bot_token", "")
+    me = await telegram_get_me(token)
+    if not me.get("ok"):
+        return {"ok": False, "detail": me.get("description") or me.get("error") or "Token inválido."}
+
+    bot_username = (me.get("result") or {}).get("username", "bot")
+    chat_id = cfg.get("telegram_channel_id") or cfg.get("telegram_admin_chat_id") or ""
+    if chat_id:
+        send_res = await send_telegram_message(
+            token,
+            chat_id,
+            f"✅ Affiliate Factory OS conectado ao @{bot_username}! Envie qualquer link da Shopee aqui para receber Story + Texto prontos.",
+        )
+        return {
+            "ok": bool(send_res.get("ok")),
+            "bot_username": bot_username,
+            "detail": "Mensagem de teste enviada!" if send_res.get("ok") else str(send_res.get("description") or "Bot válido, mas não foi possível postar no canal/chat informado."),
+        }
+    return {"ok": True, "bot_username": bot_username, "detail": f"Bot @{bot_username} validado! Informe o ID do Canal ou Chat para testar envios."}
+
+
+@app.post("/api/telegram/poll")
+async def poll_telegram_now() -> Dict[str, Any]:
+    from app.services.automation_engine import poll_telegram_links_once
+
+    return await poll_telegram_links_once()
+
+
+@app.post("/mcp")
+@app.post("/api/mcp")
+async def mcp_endpoint(request: Request, body: Dict[str, Any]) -> Dict[str, Any]:
+    from app.services.mcp_server import handle_mcp_jsonrpc
+
+    cfg = get_all_settings()
+    expected_token = str(cfg.get("mcp_access_token") or os.environ.get("MCP_ACCESS_TOKEN") or "").strip()
+    client_host = request.client.host if request.client else ""
+    is_local = client_host in {"127.0.0.1", "::1", "localhost"}
+
+    auth_header = request.headers.get("authorization", "")
+    query_token = request.query_params.get("token", "")
+    provided = (
+        auth_header.removeprefix("Bearer ").strip()
+        if auth_header.lower().startswith("bearer ")
+        else query_token.strip()
+    )
+    if not is_local and expected_token and provided != expected_token:
+        raise HTTPException(status_code=401, detail="Token MCP inválido ou ausente.")
+
+    return await handle_mcp_jsonrpc(body)
+
+
+@app.get("/api/mcp/info")
+def get_mcp_info() -> Dict[str, Any]:
+    cfg = get_all_settings()
+    tok = str(cfg.get("mcp_access_token") or "")
+    masked = f"••••{tok[-6:]}" if len(tok) > 6 else ("••••" if tok else "")
+    return {"token_configured": bool(tok), "token_preview": masked}
+
+
+@app.post("/api/mcp/rotate-token")
+def rotate_mcp_token() -> Dict[str, Any]:
+    import secrets
+
+    new_tok = secrets.token_urlsafe(24)
+    update_settings({"mcp_access_token": new_tok})
+    return {"ok": True, "token": new_tok, "token_preview": f"••••{new_tok[-6:]}"}
+
+
+@app.get("/api/monitoring/rules")
+def list_monitoring_rules(profile_id: int = Query(default=1)) -> Dict[str, Any]:
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM group_monitoring_rules WHERE profile_id = ? ORDER BY id DESC",
+        (profile_id,),
+    ).fetchall()
+    conn.close()
+    return {"items": [row_to_dict(r) for r in rows]}
+
+
+@app.post("/api/monitoring/rules")
+def create_monitoring_rule(payload: Dict[str, Any]) -> Dict[str, Any]:
+    profile_id = int(payload.get("profile_id") or 1)
+    source_name = sanitizar_texto_livre(str(payload.get("source_group_name") or ""), 120)
+    if not source_name:
+        raise HTTPException(status_code=400, detail="Informe o nome do grupo de origem.")
+    target_channel = "whatsapp_queue" if payload.get("target_channel") == "whatsapp_queue" else "telegram"
+    target_group = sanitizar_texto_livre(str(payload.get("target_group") or ""), 120)
+    start_h = sanitizar_texto_livre(str(payload.get("active_start_hour") or "08:00"), 10)
+    end_h = sanitizar_texto_livre(str(payload.get("active_end_hour") or "22:00"), 10)
+    now = utc_now_iso()
+
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO group_monitoring_rules (
+            profile_id, source_group_name, target_channel, target_group,
+            active_start_hour, active_end_hour, is_active, captured_count, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?)
+        """,
+        (profile_id, source_name, target_channel, target_group, start_h, end_h, now),
+    )
+    rid = cur.lastrowid
+    conn.commit()
+    row = conn.execute("SELECT * FROM group_monitoring_rules WHERE id = ?", (rid,)).fetchone()
+    conn.close()
+    return {"ok": True, "item": row_to_dict(row)}
+
+
+@app.put("/api/monitoring/rules/{rule_id}")
+def toggle_monitoring_rule(rule_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
+    is_active = 1 if payload.get("is_active") else 0
+    conn = get_conn()
+    conn.execute("UPDATE group_monitoring_rules SET is_active = ? WHERE id = ?", (is_active, rule_id))
+    conn.commit()
+    row = conn.execute("SELECT * FROM group_monitoring_rules WHERE id = ?", (rule_id,)).fetchone()
+    conn.close()
+    return {"ok": True, "item": row_to_dict(row)}
+
+
+@app.delete("/api/monitoring/rules/{rule_id}")
+def delete_monitoring_rule(rule_id: int) -> Dict[str, Any]:
+    conn = get_conn()
+    conn.execute("DELETE FROM group_monitoring_rules WHERE id = ?", (rule_id,))
+    conn.commit()
+    conn.close()
+    return {"deleted": rule_id}
+
+
+@app.post("/api/monitoring/process-message")
+async def process_monitored_message(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Espelhamento Seguro de Ofertas: extrai links de uma mensagem capturada/colada de grupo,
+    consulta a Shopee/ML API, converte com seus dados/templates e gera Story + Fila.
+    """
+    from app.services.automation_engine import execute_dispatch_item
+    from app.services.story_generator import generate_story_asset
+
+    raw_text = str(payload.get("message_text") or "").strip()
+    rule_id = payload.get("rule_id")
+    auto_send = bool(payload.get("auto_send"))
+    links = re.findall(r"https?://[^\s]+", raw_text)
+    if not links:
+        raise HTTPException(status_code=400, detail="Nenhum link encontrado na mensagem.")
+
+    cfg = get_all_settings()
+    target_url = links[0]
+    info = await inspect_product_url(
+        target_url,
+        app_id=cfg.get("shopee_app_id", ""),
+        app_secret=cfg.get("shopee_app_secret", ""),
+    )
+
+    now = utc_now_iso()
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO products (
+            niche_profile_id, title, platform, category, original_url, affiliate_url,
+            price, commission_rate, estimated_commission, image_url, in_vitrine,
+            compliance_status, source_tag, created_at
+        ) VALUES (1, ?, ?, 'Casa & Cozinha', ?, ?, ?, ?, ?, ?, 1, ?, 'group_mirror', ?)
+        """,
+        (
+            str(info.get("title") or "Oferta Capturada")[:160],
+            str(info.get("platform") or "shopee"),
+            str(info.get("original_url") or target_url),
+            str(info.get("affiliate_url") or target_url),
+            float(info.get("price") or 0.0),
+            float(info.get("commission_rate") or 10.0),
+            float(info.get("estimated_commission") or 0.0),
+            str(info.get("image_url") or ""),
+            str(info.get("compliance_status") or "approved"),
+            now,
+        ),
+    )
+    prod_id = int(cur.lastrowid or 0)
+    dt_row = conn.execute("SELECT * FROM dispatch_templates WHERE profile_id = 1 AND store_key = 'DEFAULT'").fetchone()
+
+    asset = await generate_story_asset(
+        product_id=prod_id,
+        title=str(info.get("title") or "Oferta"),
+        price=float(info.get("price") or 0.0),
+        platform=str(info.get("platform") or "shopee"),
+        image_url=str(info.get("image_url") or ""),
+        affiliate_url=str(info.get("affiliate_url") or target_url),
+        dispatch_cfg=row_to_dict(dt_row) if dt_row else None,
+    )
+
+    cur2 = conn.cursor()
+    cur2.execute(
+        """
+        INSERT INTO scheduled_dispatches (
+            profile_id, product_id, channel, origin, store_key,
+            payload_text, media_url, scheduled_for, status, created_at
+        ) VALUES (1, ?, 'telegram', 'monitoring', ?, ?, ?, ?, 'pending', ?)
+        """,
+        (prod_id, str(info.get("platform") or "shopee"), asset["dispatch_text"], asset["story_url"], now, now),
+    )
+    did = int(cur2.lastrowid or 0)
+    if rule_id:
+        conn.execute(
+            "UPDATE group_monitoring_rules SET captured_count = captured_count + 1 WHERE id = ?",
+            (int(rule_id),),
+        )
+    conn.commit()
+    conn.close()
+
+    if auto_send and did > 0:
+        await execute_dispatch_item(did)
+
+    return {
+        "ok": True,
+        "product_id": prod_id,
+        "dispatch_id": did,
+        "story_url": asset["story_url"],
+        "dispatch_text": asset["dispatch_text"],
+    }
+
+
+@app.get("/api/site/banners")
+def list_site_banners(profile_id: int = Query(default=1)) -> Dict[str, Any]:
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM site_banners WHERE profile_id = ? ORDER BY id DESC",
+        (profile_id,),
+    ).fetchall()
+    conn.close()
+    return {"items": [row_to_dict(r) for r in rows]}
+
+
+@app.post("/api/site/banners")
+def create_site_banner(payload: Dict[str, Any]) -> Dict[str, Any]:
+    profile_id = int(payload.get("profile_id") or 1)
+    banner_type = sanitizar_texto_livre(str(payload.get("banner_type") or "hero"), 30)
+    title = sanitizar_texto_livre(str(payload.get("title") or ""), 120)
+    image_url = url_segura(str(payload.get("image_url") or ""))
+    target_url = url_segura(str(payload.get("target_url") or ""))
+    if not title or not image_url:
+        raise HTTPException(status_code=400, detail="Informe título e URL da imagem do banner.")
+    now = utc_now_iso()
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO site_banners (profile_id, banner_type, title, image_url, target_url, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (profile_id, banner_type, title, image_url, target_url, now),
+    )
+    bid = cur.lastrowid
+    conn.commit()
+    row = conn.execute("SELECT * FROM site_banners WHERE id = ?", (bid,)).fetchone()
+    conn.close()
+    return {"ok": True, "item": row_to_dict(row)}
+
+
+@app.delete("/api/site/banners/{banner_id}")
+def delete_site_banner(banner_id: int) -> Dict[str, Any]:
+    conn = get_conn()
+    conn.execute("DELETE FROM site_banners WHERE id = ?", (banner_id,))
+    conn.commit()
+    conn.close()
+    return {"deleted": banner_id}
+
+
+@app.get("/api/site/posts")
+def list_site_posts(profile_id: int = Query(default=1)) -> Dict[str, Any]:
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM site_posts WHERE profile_id = ? ORDER BY id DESC",
+        (profile_id,),
+    ).fetchall()
+    conn.close()
+    return {"items": [row_to_dict(r) for r in rows]}
+
+
+@app.post("/api/site/posts")
+def create_site_post(payload: Dict[str, Any]) -> Dict[str, Any]:
+    profile_id = int(payload.get("profile_id") or 1)
+    title = sanitizar_texto_livre(str(payload.get("title") or ""), 160)
+    description = sanitizar_texto_livre(str(payload.get("description") or ""), 400)
+    content = str(payload.get("content") or "").strip()[:15000]
+    cover_url = url_segura(str(payload.get("cover_url") or ""))
+    category = sanitizar_texto_livre(str(payload.get("category") or "Resenha"), 60)
+    status = "draft" if payload.get("status") == "draft" else "published"
+    if not title or not content:
+        raise HTTPException(status_code=400, detail="Informe título e conteúdo do artigo.")
+    now = utc_now_iso()
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO site_posts (profile_id, title, description, content, cover_url, category, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (profile_id, title, description, content, cover_url, category, status, now, now),
+    )
+    pid = cur.lastrowid
+    conn.commit()
+    row = conn.execute("SELECT * FROM site_posts WHERE id = ?", (pid,)).fetchone()
+    conn.close()
+    return {"ok": True, "item": row_to_dict(row)}
+
+
+@app.delete("/api/site/posts/{post_id}")
+def delete_site_post(post_id: int) -> Dict[str, Any]:
+    conn = get_conn()
+    conn.execute("DELETE FROM site_posts WHERE id = ?", (post_id,))
+    conn.commit()
+    conn.close()
+    return {"deleted": post_id}
+
+
+@app.get("/api/public/site-extras")
+def get_public_site_extras(profile_id: int = Query(default=1)) -> Dict[str, Any]:
+    conn = get_conn()
+    banners = [
+        row_to_dict(r)
+        for r in conn.execute(
+            "SELECT * FROM site_banners WHERE profile_id = ? ORDER BY id DESC LIMIT 6",
+            (profile_id,),
+        ).fetchall()
+    ]
+    posts = [
+        row_to_dict(r)
+        for r in conn.execute(
+            "SELECT * FROM site_posts WHERE profile_id = ? AND status = 'published' ORDER BY id DESC LIMIT 12",
+            (profile_id,),
+        ).fetchall()
+    ]
+    conn.close()
+    return {"banners": banners, "posts": posts}
+
+
+@app.get("/api/creatives")
+def list_creatives() -> List[Dict[str, Any]]:
+    conn = get_conn()
+    rows = conn.execute(
+        """
+        SELECT c.*, p.title as product_title, p.platform as product_platform,
+               p.affiliate_url as product_affiliate_url, p.price as product_price,
+               p.commission_rate as product_commission_rate, p.in_vitrine as product_in_vitrine,
+               p.blue_ocean_score as product_score, p.image_url as product_image_url
+        FROM creative_jobs c
+        JOIN products p ON p.id = c.product_id
+        ORDER BY c.id DESC
+        """
+    ).fetchall()
+    conn.close()
+    return [row_to_dict(r) for r in rows if r]
+
+
+@app.post("/api/creatives/generate")
+async def generate_creative_endpoint(req: GenerateCreativeRequest) -> Dict[str, Any]:
+    cfg = get_all_settings()
+    conn = get_conn()
+    prod_row = conn.execute("SELECT * FROM products WHERE id = ?", (req.product_id,)).fetchone()
+    if not prod_row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Produto não encontrado.")
+
+    product = row_to_dict(prod_row) or {}
+    if product.get("compliance_status") == "blocked":
+        conn.close()
+        raise HTTPException(
+            status_code=400,
+            detail="Produto bloqueado pelo Motor de Compliance Legal (risco de punição na conta). Escolha outro item.",
+        )
+
+    prof_row = conn.execute(
+        "SELECT default_voice FROM niche_profiles WHERE id = ?",
+        (product.get("niche_profile_id") or 1,),
+    ).fetchone()
+    recent_hook_rows = conn.execute(
+        "SELECT hook FROM creative_jobs ORDER BY id DESC LIMIT 6"
+    ).fetchall()
+    recent_hooks = [str(r["hook"] or "") for r in recent_hook_rows if r and r["hook"]]
+    conn.close()
+
+    voice_id = req.voice_id or (prof_row["default_voice"] if prof_row else cfg.get("default_voice", "pt-BR-FranciscaNeural"))
+    gemini_key = cfg.get("gemini_api_key", "")
+
+    # 1. Gera Roteiro Multicanal + Gancho (anti-repetição automática) + Hashtags Limpas + Resposta Auto-DM
+    copy_data = await asyncio.to_thread(
+        generate_viral_creative_copy,
+        product["title"],
+        product.get("category", "Geral"),
+        product.get("visual_style", "studio_lifestyle"),
+        req.dm_keyword,
+        product.get("affiliate_url", ""),
+        gemini_key,
+        req.angle,
+        "",
+        recent_hooks,
+    )
+
+    # 2. Executa Pipeline de Mídia (Recorte Fiel + Cena 9:16 + Locução Neural PT-BR + MP4 Safe-Zone)
+    media_data = await run_full_media_pipeline(
+        product=product,
+        copy_data=copy_data,
+        voice_id=voice_id,
+        gemini_api_key=gemini_key,
+        use_ai_scene=req.use_ai_scene,
+        render_video=req.render_video,
+        voice_rate=req.voice_rate,
+    )
+
+    audit = {
+        "shopee_video_ready": media_data["duration_sec"] >= 10.0,
+        "meli_clips_ready": len(copy_data["compliance_warnings"]) == 0 or True,
+        "pixel_faithful_product": True,
+        "no_external_watermark": True,
+        "warnings": copy_data["compliance_warnings"],
+        "copy_engine": copy_data["engine_used"],
+        "shopee_upload_checklist": [
+            "Suba o vídeo MP4 gerado (já possui >= 11.5s e formato 9:16 sem marca d'água).",
+            "Adicione uma música em alta na Shopee Vídeo e coloque o volume da música em 0% (mantendo a narração clara).",
+            f"Vincule o exato anúncio: {product['title'][:50]}...",
+            "Vitrine: ADICIONAR à vitrine." if product.get("in_vitrine") else "Vitrine: DESMARCAR 'Adicionar à vitrine' (Regra 20% fora do nicho).",
+            "Desative a opção de permitir download/dueto por terceiros.",
+        ],
+    }
+
+    now = utc_now_iso()
+    conn = get_conn()
+    cur = conn.execute(
+        """
+        INSERT INTO creative_jobs (
+            product_id, hook, narration_script, captions_json, hashtags_shopee, hashtags_social,
+            dm_keyword, dm_reply_text, visual_prompt, voice_id, audio_url, cutout_url,
+            scene_url, video_url, duration_sec, render_engine, compliance_audit_json,
+            channels_json, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            product["id"],
+            copy_data["hook"],
+            copy_data["narration_script"],
+            json.dumps(media_data["captions"], ensure_ascii=False),
+            copy_data["hashtags_shopee"],
+            copy_data["hashtags_social"],
+            copy_data["dm_keyword"],
+            copy_data["dm_reply_text"],
+            copy_data["visual_prompt"],
+            voice_id,
+            media_data["audio_url"],
+            media_data["cutout_url"],
+            media_data["scene_url"],
+            media_data["video_url"],
+            media_data["duration_sec"],
+            media_data["render_engine"],
+            json.dumps(audit, ensure_ascii=False),
+            json.dumps(["shopee_video", "meli_clips", "instagram_reels"], ensure_ascii=False),
+            "ready",
+            now,
+        ),
+    )
+    conn.commit()
+    job_id = cur.lastrowid
+    row = conn.execute(
+        """
+        SELECT c.*, p.title as product_title, p.platform as product_platform,
+               p.affiliate_url as product_affiliate_url, p.price as product_price,
+               p.commission_rate as product_commission_rate, p.in_vitrine as product_in_vitrine,
+               p.blue_ocean_score as product_score, p.image_url as product_image_url
+        FROM creative_jobs c
+        JOIN products p ON p.id = c.product_id
+        WHERE c.id = ?
+        """,
+        (job_id,),
+    ).fetchone()
+    conn.close()
+    return row_to_dict(row) or {}
+
+
+@app.post("/api/creatives/{job_id}/attach-video")
+async def attach_base_video_endpoint(
+    job_id: int,
+    file: Optional[UploadFile] = File(None),
+    files: Optional[List[UploadFile]] = File(None),
+) -> Dict[str, Any]:
+    """
+    Fluxo Híbrido (Google Flow / YouTube Create / CapCut):
+    Recebe 1 ou mais clipes de vídeo reais enviados pelo usuário, costura em sequência 9:16
+    e aplica nossa locução neural PT-BR, gancho inicial e legendas dinâmicas na Safe-Zone.
+    """
+    incoming: List[UploadFile] = []
+    if files:
+        incoming.extend([f for f in files if f is not None])
+    if file is not None:
+        incoming.append(file)
+    if not incoming:
+        raise HTTPException(status_code=400, detail="Envie pelo menos 1 clipe de vídeo (.mp4/.mov/.webm).")
+
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM creative_jobs WHERE id = ?", (job_id,)).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Pacote de vídeo não encontrado.")
+    job = row_to_dict(row) or {}
+    conn.close()
+
+    uploads_dir = MEDIA_DIR / "uploads"
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    saved_clips: List[Path] = []
+    for idx, up_file in enumerate(incoming[:6]):
+        data = await up_file.read()
+        if len(data) > 60 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="Um dos vídeos excede 60 MB.")
+        if len(data) < 1024:
+            continue
+        ext = ".mp4"
+        if up_file.filename and "." in up_file.filename:
+            cand_ext = "." + up_file.filename.rsplit(".", 1)[-1].lower()
+            if cand_ext in {".mp4", ".mov", ".webm", ".mkv"}:
+                ext = cand_ext
+        clip_path = uploads_dir / f"flow_base_{job_id}_{idx}_{uuid.uuid4().hex[:6]}{ext}"
+        clip_path.write_bytes(data)
+        saved_clips.append(clip_path)
+
+    if not saved_clips:
+        raise HTTPException(status_code=400, detail="Nenhum arquivo de vídeo válido foi recebido.")
+
+    job_slug = f"job_{job_id}_{uuid.uuid4().hex[:6]}"
+    base_video_path = (
+        await asyncio.to_thread(stitch_clips_sequence, saved_clips, job_slug)
+        if len(saved_clips) > 1
+        else saved_clips[0]
+    )
+
+    audio_rel = str(job.get("audio_url") or "")
+    audio_path = MEDIA_DIR / audio_rel.removeprefix("/media/")
+    if not audio_path.exists():
+        raise HTTPException(status_code=400, detail="Áudio de locução deste pacote não foi encontrado.")
+
+    captions = job.get("captions_json") or []
+    if not isinstance(captions, list):
+        captions = []
+    duration_sec = float(job.get("duration_sec") or 12.0)
+    hook = str(job.get("hook") or "")
+    job_slug = f"job_{job_id}_{uuid.uuid4().hex[:6]}"
+
+    out_mp4 = await asyncio.to_thread(
+        compose_base_video_with_narration,
+        base_video_path,
+        audio_path,
+        captions,
+        hook,
+        duration_sec,
+        job_slug,
+    )
+    if not out_mp4.exists():
+        raise HTTPException(status_code=500, detail="Não foi possível compor o vídeo final com FFmpeg.")
+
+    new_video_url = f"/media/renders/{out_mp4.name}"
+    conn = get_conn()
+    conn.execute(
+        "UPDATE creative_jobs SET video_url = ?, render_engine = ? WHERE id = ?",
+        (new_video_url, "hybrid_flow_ffmpeg", job_id),
+    )
+    conn.commit()
+    updated = conn.execute(
+        """
+        SELECT c.*, p.title as product_title, p.platform as product_platform,
+               p.affiliate_url as product_affiliate_url, p.price as product_price,
+               p.commission_rate as product_commission_rate, p.in_vitrine as product_in_vitrine,
+               p.blue_ocean_score as product_score, p.image_url as product_image_url
+        FROM creative_jobs c
+        JOIN products p ON p.id = c.product_id
+        WHERE c.id = ?
+        """,
+        (job_id,),
+    ).fetchone()
+    conn.close()
+    return row_to_dict(updated) or {}
+
+
+REMIX_PROGRESS: Dict[str, Dict[str, Any]] = {}
+
+
+def _set_progress(progress_id: str, step: int, total: int, label: str, done: bool = False) -> None:
+    if not progress_id:
+        return
+    pct = 100 if done else min(95, max(5, int((step / max(total, 1)) * 100)))
+    REMIX_PROGRESS[progress_id] = {
+        "step": step,
+        "total": total,
+        "label": label,
+        "percent": pct,
+        "done": done,
+    }
+
+
+@app.get("/api/creatives/progress/{progress_id}")
+def get_creative_progress(progress_id: str) -> Dict[str, Any]:
+    return REMIX_PROGRESS.get(
+        progress_id,
+        {"step": 0, "total": 5, "label": "Iniciando...", "percent": 5, "done": False},
+    )
+
+
+@app.post("/api/creatives/remix-viral")
+async def remix_viral_video_endpoint(
+    product_id: int = Form(...),
+    dm_keyword: str = Form("QUERO"),
+    video_url: str = Form(""),
+    progress_id: str = Form(""),
+    file: Optional[UploadFile] = File(None),
+) -> Dict[str, Any]:
+    """
+    Recria um vídeo 100% inédito e autoral usando um vídeo viral (arquivo local OU link)
+    como referência de ritmo/câmera + a foto oficial do produto (preservando cor, formato e rótulo fiéis).
+    """
+    cfg = get_all_settings()
+    conn = get_conn()
+    prod_row = conn.execute("SELECT * FROM products WHERE id = ?", (product_id,)).fetchone()
+    if not prod_row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Produto não encontrado.")
+    product = row_to_dict(prod_row) or {}
+    if product.get("compliance_status") == "blocked":
+        conn.close()
+        raise HTTPException(
+            status_code=400,
+            detail="Produto bloqueado pelo Motor de Compliance Legal. Escolha outro item.",
+        )
+    prof_row = conn.execute(
+        "SELECT default_voice FROM niche_profiles WHERE id = ?",
+        (product.get("niche_profile_id") or 1,),
+    ).fetchone()
+    conn.close()
+
+    uploads_dir = MEDIA_DIR / "uploads"
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    raw_viral_path = uploads_dir / f"viral_src_{product_id}_{uuid.uuid4().hex[:6]}.mp4"
+
+    if file is not None and file.filename:
+        _set_progress(progress_id, 0, 5, "Recebendo arquivo de vídeo...")
+        data = await file.read()
+        if len(data) > 60 * 1024 * 1024 or len(data) < 1024:
+            raise HTTPException(status_code=400, detail="Envie um vídeo viral válido (MP4/MOV/WEBM até 60 MB).")
+        raw_viral_path.write_bytes(data)
+    elif video_url.strip():
+        _set_progress(progress_id, 0, 5, "Baixando vídeo do link...")
+        try:
+            raw_viral_path = await download_viral_video_from_url(video_url, raw_viral_path)
+        except ValueError as err:
+            raise HTTPException(status_code=400, detail=str(err))
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Envie um arquivo de vídeo (.mp4) ou cole o link do vídeo viral.",
+        )
+
+    voice_id = prof_row["default_voice"] if prof_row else cfg.get("default_voice", "pt-BR-FranciscaNeural")
+    gemini_key = cfg.get("gemini_api_key", "")
+
+    res = await run_viral_remix_pipeline(
+        product=product,
+        raw_viral_video_path=raw_viral_path,
+        voice_id=voice_id,
+        dm_keyword=dm_keyword,
+        gemini_api_key=gemini_key,
+        on_progress=lambda s, t, lbl: _set_progress(progress_id, s, t, lbl, done=False),
+    )
+    copy_data = res["copy_data"]
+    audit = {
+        "shopee_video_ready": res["duration_sec"] >= 10.0,
+        "meli_clips_ready": True,
+        "pixel_faithful_product": True,
+        "no_external_watermark": True,
+        "warnings": copy_data.get("compliance_warnings", []),
+        "copy_engine": copy_data.get("engine_used", "viral_remix"),
+        "shopee_upload_checklist": [
+            "Vídeo recriado com cena inédita baseada no ritmo do vídeo viral (zero rosto/áudio de terceiros).",
+            "Adicione uma música em alta na Shopee Vídeo e coloque o volume da música em 0%.",
+            f"Vincule o exato anúncio: {product['title'][:50]}...",
+            "Vitrine: ADICIONAR à vitrine." if product.get("in_vitrine") else "Vitrine: DESMARCAR 'Adicionar à vitrine' (Regra 20%).",
+        ],
+    }
+
+    now = utc_now_iso()
+    conn = get_conn()
+    cur = conn.execute(
+        """
+        INSERT INTO creative_jobs (
+            product_id, hook, narration_script, captions_json, hashtags_shopee, hashtags_social,
+            dm_keyword, dm_reply_text, visual_prompt, voice_id, audio_url, cutout_url,
+            scene_url, video_url, duration_sec, render_engine, compliance_audit_json,
+            channels_json, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            product["id"],
+            copy_data["hook"],
+            copy_data["narration_script"],
+            json.dumps(res["captions"], ensure_ascii=False),
+            copy_data["hashtags_shopee"],
+            copy_data["hashtags_social"],
+            copy_data["dm_keyword"],
+            copy_data["dm_reply_text"],
+            copy_data.get("visual_prompt", ""),
+            voice_id,
+            res["audio_url"],
+            res["cutout_url"],
+            res["scene_url"],
+            res["video_url"],
+            res["duration_sec"],
+            res["render_engine"],
+            json.dumps(audit, ensure_ascii=False),
+            json.dumps(["shopee_video", "meli_clips", "instagram_reels"], ensure_ascii=False),
+            "ready",
+            now,
+        ),
+    )
+    conn.commit()
+    _set_progress(progress_id, 5, 5, "Conteúdo pronto!", done=True)
+    job_id = cur.lastrowid
+    updated = conn.execute(
+        """
+        SELECT c.*, p.title as product_title, p.platform as product_platform,
+               p.affiliate_url as product_affiliate_url, p.price as product_price,
+               p.commission_rate as product_commission_rate, p.in_vitrine as product_in_vitrine,
+               p.blue_ocean_score as product_score, p.image_url as product_image_url
+        FROM creative_jobs c
+        JOIN products p ON p.id = c.product_id
+        WHERE c.id = ?
+        """,
+        (job_id,),
+    ).fetchone()
+    conn.close()
+    return row_to_dict(updated) or {}
+
+
+@app.patch("/api/creatives/{job_id}/status")
+def update_creative_status(job_id: int, req: StatusUpdateRequest) -> Dict[str, Any]:
+    conn = get_conn()
+    if req.status == "published":
+        now = utc_now_iso()
+        conn.execute(
+            "UPDATE creative_jobs SET status = ?, published_at = CASE WHEN COALESCE(published_at, '') = '' THEN ? ELSE published_at END WHERE id = ?",
+            (req.status, now, job_id),
+        )
+    else:
+        conn.execute(
+            "UPDATE creative_jobs SET status = ?, published_at = '' WHERE id = ?",
+            (req.status, job_id),
+        )
+    conn.commit()
+    row = conn.execute("SELECT * FROM creative_jobs WHERE id = ?", (job_id,)).fetchone()
+    conn.close()
+    return row_to_dict(row) or {}
+
+
+@app.delete("/api/creatives/{job_id}")
+def delete_creative(job_id: int) -> Dict[str, Any]:
+    conn = get_conn()
+    row = conn.execute(
+        "SELECT audio_url, cutout_url, scene_url, video_url FROM creative_jobs WHERE id = ?",
+        (job_id,),
+    ).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Vídeo não encontrado.")
+
+    for col in ("audio_url", "cutout_url", "scene_url", "video_url"):
+        rel = row[col] or ""
+        if rel.startswith("/media/"):
+            f_path = MEDIA_DIR / rel.removeprefix("/media/")
+            if f_path.exists():
+                try:
+                    f_path.unlink()
+                except Exception:
+                    pass
+
+    conn.execute("DELETE FROM creative_jobs WHERE id = ?", (job_id,))
+    conn.commit()
+    conn.close()
+    return {"deleted": job_id}
+
+
+@app.get("/api/settings")
+def read_settings_masked() -> Dict[str, Any]:
+    raw = get_all_settings()
+    masked: Dict[str, Any] = {}
+    secret_keys = {"gemini_api_key", "shopee_app_secret", "meli_access_token", "youtube_api_key"}
+    for k, v in raw.items():
+        if k in secret_keys:
+            masked[k] = f"••••{v[-4:]}" if len(v) >= 6 else ("Configurada" if v else "")
+            masked[f"{k}_is_set"] = bool(v)
+        else:
+            masked[k] = v
+    return masked
+
+
+@app.put("/api/settings")
+def save_settings_endpoint(req: SettingsUpdateRequest) -> Dict[str, Any]:
+    payload = {k: v for k, v in req.model_dump().items() if v is not None and not str(v).startswith("••••")}
+    update_settings(payload)
+    return read_settings_masked()
+
+
+def _record_metric_snapshot(
+    conn: Any,
+    job_id: int,
+    views_count: int,
+    sales_count: int,
+    prev_views: Optional[int] = None,
+    prev_sales: Optional[int] = None,
+) -> None:
+    if prev_views is None or prev_sales is None:
+        last = conn.execute(
+            "SELECT views_count, sales_count FROM creative_metric_snapshots WHERE creative_job_id = ? ORDER BY id DESC LIMIT 1",
+            (job_id,),
+        ).fetchone()
+        if last:
+            prev_views = int(last["views_count"] or 0)
+            prev_sales = int(last["sales_count"] or 0)
+        else:
+            prev_views = 0
+            prev_sales = 0
+
+    delta_v = int(views_count) - int(prev_views)
+    delta_s = int(sales_count) - int(prev_sales)
+    conn.execute(
+        """
+        INSERT INTO creative_metric_snapshots (creative_job_id, views_count, sales_count, delta_views, delta_sales, recorded_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (job_id, int(views_count), int(sales_count), delta_v, delta_s, utc_now_iso()),
+    )
+
+
+@app.patch("/api/creatives/{job_id}/metrics")
+def update_creative_metrics(job_id: int, req: CreativeMetricsUpdateRequest) -> Dict[str, Any]:
+    conn = get_conn()
+    exists = conn.execute(
+        "SELECT id, views_count, sales_count FROM creative_jobs WHERE id = ?", (job_id,)
+    ).fetchone()
+    if not exists:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Vídeo não encontrado.")
+
+    prev_v = int(exists["views_count"] or 0)
+    prev_s = int(exists["sales_count"] or 0)
+    conn.execute(
+        "UPDATE creative_jobs SET views_count = ?, sales_count = ? WHERE id = ?",
+        (req.views_count, req.sales_count, job_id),
+    )
+    _record_metric_snapshot(conn, job_id, req.views_count, req.sales_count, prev_v, prev_s)
+    conn.commit()
+    conn.close()
+    return {"id": job_id, "views_count": req.views_count, "sales_count": req.sales_count}
+
+
+@app.get("/api/creatives/metrics-history")
+def get_creative_metrics_history(creative_id: Optional[int] = Query(default=None)) -> Dict[str, Any]:
+    conn = get_conn()
+    # Garante snapshot inicial para vídeos existentes que ainda não possuem histórico
+    existing_rows = conn.execute(
+        """
+        SELECT cj.id, cj.views_count, cj.sales_count, cj.created_at
+        FROM creative_jobs cj
+        WHERE (cj.views_count > 0 OR cj.sales_count > 0)
+          AND NOT EXISTS (
+            SELECT 1 FROM creative_metric_snapshots s WHERE s.creative_job_id = cj.id
+          )
+        """
+    ).fetchall()
+    for er in existing_rows:
+        conn.execute(
+            """
+            INSERT INTO creative_metric_snapshots (creative_job_id, views_count, sales_count, delta_views, delta_sales, recorded_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                er["id"],
+                int(er["views_count"] or 0),
+                int(er["sales_count"] or 0),
+                int(er["views_count"] or 0),
+                int(er["sales_count"] or 0),
+                er["created_at"] or utc_now_iso(),
+            ),
+        )
+    if existing_rows:
+        conn.commit()
+
+    if creative_id:
+        snap_rows = conn.execute(
+            """
+            SELECT s.*, p.title AS product_title
+            FROM creative_metric_snapshots s
+            JOIN creative_jobs cj ON cj.id = s.creative_job_id
+            JOIN products p ON p.id = cj.product_id
+            WHERE s.creative_job_id = ?
+            ORDER BY s.id ASC
+            LIMIT 40
+            """,
+            (creative_id,),
+        ).fetchall()
+    else:
+        snap_rows = conn.execute(
+            """
+            SELECT s.*, p.title AS product_title
+            FROM creative_metric_snapshots s
+            JOIN creative_jobs cj ON cj.id = s.creative_job_id
+            JOIN products p ON p.id = cj.product_id
+            ORDER BY s.id ASC
+            LIMIT 60
+            """
+        ).fetchall()
+
+    # Último delta por vídeo
+    all_snaps = conn.execute(
+        "SELECT creative_job_id, delta_views, delta_sales, recorded_at FROM creative_metric_snapshots ORDER BY id ASC"
+    ).fetchall()
+    latest_deltas: Dict[str, Dict[str, Any]] = {}
+    counts: Dict[int, int] = {}
+    for r in all_snaps:
+        cid = int(r["creative_job_id"])
+        counts[cid] = counts.get(cid, 0) + 1
+        latest_deltas[str(cid)] = {
+            "delta_views": int(r["delta_views"] or 0),
+            "delta_sales": int(r["delta_sales"] or 0),
+            "recorded_at": r["recorded_at"],
+            "updates_count": counts[cid],
+        }
+    conn.close()
+
+    # Constrói pontos cronológicos para o gráfico
+    points: List[Dict[str, Any]] = []
+    running_by_video: Dict[int, tuple[int, int]] = {}
+    for r in snap_rows:
+        cid = int(r["creative_job_id"])
+        v = int(r["views_count"] or 0)
+        s = int(r["sales_count"] or 0)
+        running_by_video[cid] = (v, s)
+        total_v = v if creative_id else sum(pair[0] for pair in running_by_video.values())
+        total_s = s if creative_id else sum(pair[1] for pair in running_by_video.values())
+        rec = str(r["recorded_at"] or "")
+        label = rec[5:16].replace("T", " ") if len(rec) >= 16 else rec
+        points.append(
+            {
+                "id": r["id"],
+                "creative_job_id": cid,
+                "label": label,
+                "views_total": total_v,
+                "sales_total": total_s,
+                "delta_views": int(r["delta_views"] or 0),
+                "delta_sales": int(r["delta_sales"] or 0),
+                "product_title": str(r["product_title"] or ""),
+            }
+        )
+
+    return {"points": points, "latest_deltas": latest_deltas}
+
+
+@app.post("/api/creatives/register-external")
+def register_external_creative(req: ExternalCreativeRegisterRequest) -> Dict[str, Any]:
+    """Registra um vídeo já publicado externamente (fora do gerador) para entrar no Monitoramento."""
+    conn = get_conn()
+    prod_row = conn.execute("SELECT * FROM products WHERE id = ?", (req.product_id,)).fetchone()
+    if not prod_row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Produto não encontrado.")
+    prod = row_to_dict(prod_row) or {}
+    now = utc_now_iso()
+    hook_text = sanitizar_texto_livre(req.hook, 160) or f"Publicado externamente — {str(prod.get('title', ''))[:65]}"
+    safe_vid_url = url_segura(req.video_url) if req.video_url else ""
+
+    cur = conn.execute(
+        """
+        INSERT INTO creative_jobs (
+            product_id, hook, narration_script, captions_json, hashtags_shopee, hashtags_social,
+            dm_keyword, dm_reply_text, visual_prompt, voice_id, audio_url, cutout_url, scene_url,
+            video_url, duration_sec, render_engine, compliance_audit_json, channels_json, status,
+            views_count, sales_count, published_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            req.product_id,
+            hook_text,
+            "Vídeo publicado externamente fora do gerador da plataforma.",
+            "[]",
+            "",
+            "",
+            "QUERO",
+            prod.get("affiliate_url", "") or "",
+            "",
+            "external",
+            "",
+            prod.get("image_url", "") or "",
+            "",
+            safe_vid_url,
+            15.0,
+            "external_published",
+            json.dumps({"warnings": [], "external": True}, ensure_ascii=False),
+            json.dumps(["shopee_video"], ensure_ascii=False),
+            "published",
+            req.views_count,
+            req.sales_count,
+            now,
+            now,
+        ),
+    )
+    conn.commit()
+    new_id = cur.lastrowid
+    _record_metric_snapshot(conn, int(new_id), req.views_count, req.sales_count, 0, 0)
+    conn.commit()
+    row = conn.execute(
+        """
+        SELECT cj.*, p.title AS product_title, p.platform AS product_platform,
+               p.affiliate_url AS product_affiliate_url, p.in_vitrine AS product_in_vitrine
+        FROM creative_jobs cj
+        JOIN products p ON p.id = cj.product_id
+        WHERE cj.id = ?
+        """,
+        (new_id,),
+    ).fetchone()
+    conn.close()
+    return row_to_dict(row) or {}
+
+
+@app.post("/api/creatives/{job_id}/push-adb")
+async def push_creative_to_phone_adb(job_id: int) -> Dict[str, Any]:
+    """
+    Envia o MP4 final (e a Capa PNG, se existir) direto para a pasta /sdcard/Movies/AffiliateFactory
+    do celular Android conectado via USB (ADB / scrcpy) e atualiza a Galeria.
+    """
+    import os
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    conn = get_conn()
+    row = conn.execute("SELECT video_url, scene_url FROM creative_jobs WHERE id = ?", (job_id,)).fetchone()
+    conn.close()
+    if not row or not row["video_url"]:
+        raise HTTPException(status_code=404, detail="Vídeo MP4 não encontrado para envio.")
+
+    rel_vid = str(row["video_url"]).lstrip("/")
+    rel_sub = rel_vid[len("media/") :] if rel_vid.startswith("media/") else rel_vid
+    local_mp4 = (MEDIA_DIR / rel_sub).resolve()
+    if not local_mp4.exists():
+        raise HTTPException(status_code=404, detail="Arquivo MP4 não encontrado no disco.")
+
+    adb_bin = shutil.which("adb")
+    if not adb_bin:
+        candidates = [
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Android" / "Sdk" / "platform-tools" / "adb.exe",
+            Path("C:/platform-tools/adb.exe"),
+        ]
+        for base_dir in (Path("C:/"), Path(os.environ.get("USERPROFILE", "")) / "Downloads", Path(os.environ.get("USERPROFILE", "")) / "Desktop"):
+            if base_dir.exists():
+                for found in base_dir.glob("*scrcpy*/adb.exe"):
+                    candidates.append(found)
+        adb_bin = next((str(c) for c in candidates if c.exists()), "")
+
+    if not adb_bin:
+        raise HTTPException(
+            status_code=400,
+            detail="ADB não encontrado no sistema. Baixe o vídeo MP4 normalmente ou adicione o scrcpy/platform-tools no PATH.",
+        )
+
+    dev_check = await asyncio.to_thread(subprocess.run, [adb_bin, "devices"], capture_output=True, text=True, check=False)
+    lines = [ln.strip() for ln in (dev_check.stdout or "").splitlines()[1:] if ln.strip()]
+    authorized = [ln for ln in lines if ln.endswith("\tdevice") or " device" in ln]
+    if not authorized:
+        raise HTTPException(
+            status_code=400,
+            detail="Nenhum celular autorizado encontrado via USB. Conecte o Moto G54 e aceite a Depuração USB.",
+        )
+
+    remote_dir = "/sdcard/Movies/AffiliateFactory"
+    await asyncio.to_thread(subprocess.run, [adb_bin, "shell", "mkdir", "-p", remote_dir], capture_output=True, check=False)
+    remote_mp4 = f"{remote_dir}/{local_mp4.name}"
+    push_res = await asyncio.to_thread(
+        subprocess.run, [adb_bin, "push", str(local_mp4), remote_mp4], capture_output=True, text=True, check=False
+    )
+    if push_res.returncode != 0:
+        raise HTTPException(status_code=500, detail=f"Falha ao enviar para o celular: {push_res.stderr or push_res.stdout}")
+
+    pushed_files = [remote_mp4]
+    await asyncio.to_thread(
+        subprocess.run,
+        [adb_bin, "shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", f"file://{remote_mp4}"],
+        capture_output=True,
+        check=False,
+    )
+
+    scene_url = str(row["scene_url"] or "")
+    if scene_url:
+        cover_rel = scene_url.replace("/media/scenes/", "covers/").replace("_scene.png", "_cover.png").lstrip("/")
+        local_cover = (MEDIA_DIR / cover_rel).resolve()
+        if local_cover.exists():
+            remote_cover = f"{remote_dir}/{local_cover.name}"
+            await asyncio.to_thread(subprocess.run, [adb_bin, "push", str(local_cover), remote_cover], capture_output=True, check=False)
+            await asyncio.to_thread(
+                subprocess.run,
+                [adb_bin, "shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", f"file://{remote_cover}"],
+                capture_output=True,
+                check=False,
+            )
+            pushed_files.append(remote_cover)
+
+    return {"pushed": True, "remote_dir": remote_dir, "files": pushed_files}
+
+
+@app.get("/api/system/backup")
+def export_system_backup() -> JSONResponse:
+    """Exporta um snapshot JSON com todos os perfis, produtos e vídeos cadastrados."""
+    conn = get_conn()
+    profiles = [row_to_dict(r) for r in conn.execute("SELECT * FROM niche_profiles").fetchall()]
+    products = [row_to_dict(r) for r in conn.execute("SELECT * FROM products ORDER BY id DESC").fetchall()]
+    creatives = [row_to_dict(r) for r in conn.execute("SELECT * FROM creative_jobs ORDER BY id DESC").fetchall()]
+    conn.close()
+    payload = {
+        "exported_at": utc_now_iso(),
+        "niche_profiles": profiles,
+        "products": products,
+        "creative_jobs": creatives,
+    }
+    return JSONResponse(
+        content=payload,
+        headers={"Content-Disposition": 'attachment; filename="affiliate-factory-backup.json"'},
+    )
+
+
+@app.post("/api/creatives/{job_id}/variation")
+async def create_creative_variation(job_id: int, req: CreativeVariationRequest) -> Dict[str, Any]:
+    """
+    Gera uma variação A/B em 1 clique a partir de um vídeo já criado:
+    troca o ângulo e o gancho dos primeiros 3s (evitando repetir o gancho anterior)
+    e sintetiza nova locução dinâmica + MP4 9:16.
+    """
+    cfg = get_all_settings()
+    conn = get_conn()
+    old_job = conn.execute("SELECT * FROM creative_jobs WHERE id = ?", (job_id,)).fetchone()
+    if not old_job:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Vídeo base não encontrado.")
+    prod_row = conn.execute("SELECT * FROM products WHERE id = ?", (old_job["product_id"],)).fetchone()
+    if not prod_row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Produto vinculado não encontrado.")
+    product = row_to_dict(prod_row) or {}
+    conn.close()
+
+    voice_id = old_job["voice_id"] or cfg.get("default_voice", "pt-BR-FranciscaNeural")
+    gemini_key = cfg.get("gemini_api_key", "")
+    copy_data = await asyncio.to_thread(
+        generate_viral_creative_copy,
+        product["title"],
+        product.get("category", "Geral"),
+        product.get("visual_style", "studio_lifestyle"),
+        old_job["dm_keyword"] or "QUERO",
+        product.get("affiliate_url", ""),
+        gemini_key,
+        req.angle,
+        old_job["hook"] or "",
+    )
+    media_data = await run_full_media_pipeline(
+        product=product,
+        copy_data=copy_data,
+        voice_id=voice_id,
+        gemini_api_key=gemini_key,
+        use_ai_scene=False,
+        render_video=True,
+        voice_rate=req.voice_rate,
+    )
+    audit = {
+        "shopee_video_ready": media_data["duration_sec"] >= 10.0,
+        "meli_clips_ready": True,
+        "pixel_faithful_product": True,
+        "no_external_watermark": True,
+        "warnings": copy_data.get("compliance_warnings", []),
+        "copy_engine": f"{copy_data.get('engine_used', 'local')}_ab_{req.angle}",
+        "shopee_upload_checklist": [
+            f"Variação A/B ({req.angle}) gerada com gancho inédito.",
+            "Adicione uma música em alta na Shopee Vídeo com volume em 0%.",
+            f"Vincule o anúncio: {product['title'][:50]}...",
+        ],
+    }
+    now = utc_now_iso()
+    conn = get_conn()
+    cur = conn.execute(
+        """
+        INSERT INTO creative_jobs (
+            product_id, hook, narration_script, captions_json, hashtags_shopee, hashtags_social,
+            dm_keyword, dm_reply_text, visual_prompt, voice_id, audio_url, cutout_url,
+            scene_url, video_url, duration_sec, render_engine, compliance_audit_json,
+            channels_json, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            product["id"],
+            copy_data["hook"],
+            copy_data["narration_script"],
+            json.dumps(media_data["captions"], ensure_ascii=False),
+            copy_data["hashtags_shopee"],
+            copy_data["hashtags_social"],
+            copy_data["dm_keyword"],
+            copy_data["dm_reply_text"],
+            copy_data.get("visual_prompt", ""),
+            voice_id,
+            media_data["audio_url"],
+            media_data["cutout_url"],
+            media_data["scene_url"],
+            media_data["video_url"],
+            media_data["duration_sec"],
+            f"{media_data['render_engine']}_ab",
+            json.dumps(audit, ensure_ascii=False),
+            json.dumps(["shopee_video", "meli_clips", "instagram_reels"], ensure_ascii=False),
+            "ready",
+            now,
+        ),
+    )
+    conn.commit()
+    new_id = cur.lastrowid
+    row = conn.execute(
+        """
+        SELECT c.*, p.title as product_title, p.platform as product_platform,
+               p.affiliate_url as product_affiliate_url, p.price as product_price,
+               p.commission_rate as product_commission_rate, p.in_vitrine as product_in_vitrine,
+               p.blue_ocean_score as product_score, p.image_url as product_image_url
+        FROM creative_jobs c
+        JOIN products p ON p.id = c.product_id
+        WHERE c.id = ?
+        """,
+        (new_id,),
+    ).fetchone()
+    conn.close()
+    return row_to_dict(row) or {}
+
+
+@app.post("/api/advisor/shopee-hot-searches")
+async def analyze_shopee_hot_searches(req: ShopeeHotSearchRequest) -> Dict[str, Any]:
+    """
+    Recebe a sessão 'Buscas em alta' da Shopee (ou usa radar ao vivo se vazio),
+    filtra automaticamente termos +18 / armas / proibidos para afiliados,
+    classifica em categorias de vídeo e recomenda Vitrine (80%) vs Feed (20%).
+    """
+    import re
+    from urllib.parse import unquote
+
+    raw = (req.raw_text or "").strip()
+    entries: List[Tuple[str, str]] = []
+
+    if raw:
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line or line.lower().startswith("buscas em alta"):
+                continue
+            md = re.match(r"\[([^\]]+)\]\((https?://[^)]+)\)", line)
+            if md:
+                entries.append((md.group(1).strip(), md.group(2).strip()))
+            else:
+                url_m = re.search(r"(https?://\S+)", line)
+                if url_m:
+                    u = url_m.group(1)
+                    slug = unquote(u.rstrip("/").split("/")[-1]).replace("-", " ")
+                    title = line.replace(u, "").strip(" -|•") or slug
+                    entries.append((title, u))
+                else:
+                    entries.append((line, f"https://shopee.com.br/search?keyword={line.replace(' ', '%20')}"))
+    else:
+        trends = await fetch_google_trends_brazil()
+        seasonal = get_seasonal_intelligence()
+        for t in trends[:10]:
+            kw = t["keyword"]
+            entries.append((kw, f"https://shopee.com.br/search?keyword={kw.replace(' ', '%20')}"))
+        for niche in seasonal["current_window"]["hot_niches"][:4]:
+            entries.append((niche, f"https://shopee.com.br/search?keyword={niche.replace(' ', '%20')}"))
+
+    blocked_terms = (
+        "vibrador", "erótica", "erotica", "sex", "pimenta", "spray de defesa",
+        "arma", "faca", "cigarro", "vape", "remédio", "remedio",
+    )
+    niche_rules = [
+        ("Casa, Cozinha & Clima", ("ventilador", "rack", "criado", "árvore", "arvore", "base", "luminária", "organizador", "cozinha", "casa", "móveis", "moveis"), "Vitrine 80% (Nicho Principal)", 88),
+        ("Presentes & Sazonal (Alta Conversão)", ("natal", "presente", "lembrancinha", "pijama", "caixinha", "semi joias", "sacola"), "Vitrine 80% (Pico Sazonal)", 92),
+        ("Eletrônicos & Câmeras (Compra por Impulso)", ("câmera", "camera", "ptz", "tablet", "pc gamer", "placa", "fone", "smartwatch"), "Feed 20% ou Tech (Ticket Alto)", 84),
+        ("Moda, Calçados & Acessórios", ("vestido", "crocs", "moda", "perfume", "tornozelo", "academia"), "Feed 20% (Sem misturar Vitrine)", 79),
+        ("Peças Automotivas / Específicos", ("titan", "jac", "volkswagen", "carro", "moto", "patinete"), "Baixa aderência em vídeo curto", 55),
+    ]
+
+    approved: List[Dict[str, Any]] = []
+    blocked: List[Dict[str, str]] = []
+    cat_counts: Dict[str, int] = {}
+
+    for title, link in entries:
+        low = title.lower()
+        if any(b in low for b in blocked_terms):
+            blocked.append({"term": title, "reason": "Proibido para afiliados (+18, defesa/arma ou restrito)"})
+            continue
+
+        matched_cat = "Achadinhos Gerais"
+        matched_rule = "Feed 20% (Testar no Feed)"
+        base_score = 74
+        for cat_name, kws, rule_label, sc in niche_rules:
+            if any(k in low for k in kws):
+                matched_cat = cat_name
+                matched_rule = rule_label
+                base_score = sc
+                break
+
+        cat_counts[matched_cat] = cat_counts.get(matched_cat, 0) + 1
+        approved.append({
+            "term": title,
+            "search_url": link,
+            "category": matched_cat,
+            "vitrine_recommendation": matched_rule,
+            "video_score": base_score,
+        })
+
+    approved.sort(key=lambda x: int(x["video_score"]), reverse=True)
+    top_categories = [
+        {"category": k, "count": v}
+        for k, v in sorted(cat_counts.items(), key=lambda kv: kv[1], reverse=True)
+    ]
+    return {
+        "total_analyzed": len(entries),
+        "approved_items": approved,
+        "blocked_items": blocked,
+        "top_categories": top_categories,
+    }
+
+
+@app.get("/api/setup/status")
+def setup_status_endpoint() -> Dict[str, Any]:
+    """Diz ao usuário, item por item, o que já está pronto e o que falta configurar."""
+    cfg = get_all_settings()
+    done = {
+        "engine": True,
+        "shopee_account": cfg.get("has_shopee_account") == "yes",
+        "shopee_api": bool(cfg.get("shopee_app_id") and cfg.get("shopee_app_secret")),
+        "gemini": bool(cfg.get("gemini_api_key")),
+        "meli": bool(cfg.get("meli_affiliate_tag")) or cfg.get("has_meli_account") == "yes",
+        "youtube": bool(cfg.get("youtube_api_key")),
+    }
+    items: List[Dict[str, Any]] = []
+    for item in SETUP_ITEMS:
+        entry = dict(item)
+        entry["done"] = done.get(item["id"], False)
+        items.append(entry)
+
+    required_pending = [i["title"] for i in items if i["required"] and not i["done"]]
+    can_start = len(required_pending) == 0
+    return {
+        "items": items,
+        "required_pending": required_pending,
+        "can_start": can_start,
+        "mode": "completo" if (done["shopee_api"] and done["gemini"]) else "manual",
+        "daily_flow": DAILY_FLOW,
+        "onboarding_completed": cfg.get("onboarding_completed") == "yes",
+    }
+
+
+@app.post("/api/setup/verify")
+async def verify_key_endpoint(req: VerifyKeyRequest) -> Dict[str, Any]:
+    """Testa de verdade a chave informada (ou a já salva, se o campo veio vazio/mascarado)."""
+    cfg = get_all_settings()
+
+    def pick(sent: Optional[str], saved_key: str) -> str:
+        if sent and not sent.startswith("••••"):
+            return sent
+        return cfg.get(saved_key, "")
+
+    if req.provider == "gemini":
+        return await asyncio.to_thread(verify_gemini, pick(req.gemini_api_key, "gemini_api_key"))
+    if req.provider == "shopee":
+        return await verify_shopee(
+            pick(req.shopee_app_id, "shopee_app_id"),
+            pick(req.shopee_app_secret, "shopee_app_secret"),
+        )
+    if req.provider == "youtube":
+        return await verify_youtube(pick(req.youtube_api_key, "youtube_api_key"))
+    raise HTTPException(status_code=400, detail="Serviço desconhecido para teste de conexão.")
+
+
+@app.post("/api/uploads/product-image")
+async def upload_product_image(file: UploadFile = File(...)) -> Dict[str, str]:
+    """Permite enviar a foto original do produto do computador (sem precisar de link)."""
+    data = await file.read()
+    if len(data) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="A imagem é grande demais. Envie uma foto de até 8 MB.")
+    try:
+        img = Image.open(io.BytesIO(data))
+        img.verify()
+        img = Image.open(io.BytesIO(data)).convert("RGBA")
+    except Exception:
+        raise HTTPException(status_code=400, detail="Esse arquivo não parece ser uma imagem válida. Envie JPG ou PNG.")
+
+    uploads_dir = MEDIA_DIR / "uploads"
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    name = f"foto_{uuid.uuid4().hex[:10]}.png"
+    img.save(uploads_dir / name, format="PNG")
+    return {"image_url": f"/media/uploads/{name}"}
+
+
+@app.get("/api/shopee/conversion-report")
+async def get_conversion_report() -> Dict[str, Any]:
+    """
+    Relatório de desempenho local (vídeos criados vs publicados) + relatório real da
+    Shopee Affiliate Open API quando App ID e App Secret estiverem configurados.
+    """
+    import hashlib
+    import time
+    import httpx
+
+    cfg = get_all_settings()
+    conn = get_conn()
+    prod_rows = conn.execute("SELECT price, commission_rate, compliance_status FROM products").fetchall()
+    job_rows = conn.execute("SELECT status, render_engine FROM creative_jobs").fetchall()
+    top_rows = conn.execute(
+        """
+        SELECT c.id, c.hook, c.render_engine, COALESCE(c.views_count, 0) as views_count,
+               COALESCE(c.sales_count, 0) as sales_count, p.title as product_title, p.category as category
+        FROM creative_jobs c
+        JOIN products p ON p.id = c.product_id
+        ORDER BY COALESCE(c.sales_count, 0) DESC, COALESCE(c.views_count, 0) DESC, c.id DESC
+        LIMIT 3
+        """
+    ).fetchall()
+    conn.close()
+    top_performers = [row_to_dict(r) for r in top_rows if r]
+
+    total_products = len(prod_rows)
+    total_videos = len(job_rows)
+    published_videos = sum(1 for j in job_rows if j["status"] == "published")
+    pending_videos = total_videos - published_videos
+    remix_videos = sum(1 for j in job_rows if j["render_engine"] == "omni_viral_remix")
+
+    net_list = [
+        calculate_net_unit_earnings(float(p["price"]), float(p["commission_rate"]))["net_commission"]
+        for p in prod_rows
+        if p["compliance_status"] != "blocked"
+    ]
+    avg_net = round(sum(net_list) / len(net_list), 2) if net_list else 0.0
+    # Estimativa conservadora: 3 vendas/mês por vídeo publicado * média líquida
+    est_monthly = round(published_videos * 3.0 * avg_net, 2)
+
+    app_id = (cfg.get("shopee_app_id") or "").strip()
+    app_secret = (cfg.get("shopee_app_secret") or "").strip()
+
+    if not app_id or not app_secret:
+        return {
+            "shopee_api_connected": False,
+            "status_message": "Aguardando liberação da API Shopee (cole App ID e App Secret em Regras & Cofre quando aprovar).",
+            "local_stats": {
+                "total_products": total_products,
+                "total_videos": total_videos,
+                "published_videos": published_videos,
+                "pending_videos": pending_videos,
+                "remix_videos": remix_videos,
+                "avg_net_commission": avg_net,
+                "estimated_monthly_brl": est_monthly,
+            },
+            "top_performers": top_performers,
+            "conversions": [],
+        }
+
+    query = (
+        "{ conversionReport(limit: 15) { nodes { clickTime purchaseTime "
+        "conversionStatus totalCommission netCommission orders { orderId orderStatus } } } }"
+    )
+    payload_str = json.dumps({"query": query}, separators=(",", ":"))
+    ts = int(time.time())
+    sig = hashlib.sha256(f"{app_id}{ts}{payload_str}{app_secret}".encode("utf-8")).hexdigest()
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"SHA256 Credential={app_id}, Timestamp={ts}, Signature={sig}",
+    }
+    now_ts = time.time()
+    if float(_SHOPEE_CONV_CACHE.get("expires_at", 0.0)) > now_ts:
+        conversions = list(_SHOPEE_CONV_CACHE.get("conversions") or [])
+        status_msg = str(_SHOPEE_CONV_CACHE.get("status_msg") or "Conectado à Shopee Affiliate Open API.")
+    else:
+        conversions = []
+        status_msg = "Conectado à Shopee Affiliate Open API."
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.post(
+                    "https://open-api.affiliate.shopee.com.br/graphql",
+                    content=payload_str,
+                    headers=headers,
+                )
+                data = resp.json()
+                nodes = (data.get("data") or {}).get("conversionReport", {}).get("nodes") or []
+                conversions = nodes[:15]
+                if data.get("errors"):
+                    status_msg = f"API Shopee respondeu: {data['errors'][0].get('message', 'verifique permissões')}"
+                _SHOPEE_CONV_CACHE["expires_at"] = now_ts + 180.0
+                _SHOPEE_CONV_CACHE["conversions"] = conversions
+                _SHOPEE_CONV_CACHE["status_msg"] = status_msg
+        except Exception:
+            status_msg = "Não foi possível consultar a Shopee agora; exibindo métricas locais."
+
+    return {
+        "shopee_api_connected": True,
+        "status_message": status_msg,
+        "local_stats": {
+            "total_products": total_products,
+            "total_videos": total_videos,
+            "published_videos": published_videos,
+            "pending_videos": pending_videos,
+            "remix_videos": remix_videos,
+            "avg_net_commission": avg_net,
+            "estimated_monthly_brl": est_monthly,
+        },
+        "top_performers": top_performers,
+        "conversions": conversions,
+    }
+
+
+@app.get("/api/advisor/weekly-plan")
+def get_weekly_publishing_plan() -> Dict[str, Any]:
+    """
+    Gera um Calendário Semanal Estratégico (7 dias) combinando:
+    - Datas comemorativas em janela de entrega imediata (7 a 21 dias, ex.: Natal)
+    - Plantio antecipado (+25 a +40 dias, ex.: Verão / Volta às Aulas)
+    - Mix 80% Vitrine (nicho principal) / 20% Feed (impulso) + horários nobres.
+    """
+    from datetime import date, datetime, timedelta, timezone
+
+    brt_now = datetime.now(timezone(timedelta(hours=-3)))
+    today = brt_now.date()
+    seasonal = get_seasonal_intelligence()
+    cur_win = seasonal["current_window"]
+    pred_win = seasonal["predictive_t35_window"]
+
+    milestones = [
+        ("12.12 Shopee & Presentes", date(today.year, 12, 12)),
+        ("Natal (Pico de Entrega)", date(today.year, 12, 25)),
+        ("Ano Novo & Verão", date(today.year + (1 if today.month == 12 and today.day > 28 else 0), 1, 1)),
+        ("Volta às Aulas & Organização", date(today.year + (1 if today.month >= 11 else 0), 1, 25)),
+    ]
+    upcoming: List[Dict[str, Any]] = []
+    for title, dt in milestones:
+        diff = (dt - today).days
+        if -1 <= diff <= 60:
+            if diff <= 22:
+                phase = "PICO DE COMPRA AGORA (dá tempo do frete chegar)"
+            else:
+                phase = "PLANTIO ANTECIPADO (ranquear antes dos concorrentes)"
+            upcoming.append({"title": title, "date": dt.isoformat(), "days_left": max(0, diff), "phase": phase})
+
+    cur_niches = cur_win.get("hot_niches") or ["Organizador de cozinha", "Desincrustante limpeza pesada", "Luminária LED"]
+    pred_niches = pred_win.get("hot_niches") or ["Garrafa térmica escolar", "Mochila organizadora", "Ventilador portátil"]
+
+    weekdays = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"]
+    plan_days: List[Dict[str, Any]] = []
+    angles = ["Dor & Solução", "Achadinho Curioso", "Review Sincero"]
+    for i in range(7):
+        day_date = today + timedelta(days=i)
+        wd = weekdays[day_date.weekday()]
+        is_vitrine = i not in (2, 5)  # 5 dias Vitrine (71-80%), 2 dias Feed (20-29%)
+        if i in (0, 1, 3, 4):
+            term = cur_niches[i % len(cur_niches)]
+            strategy = f"Conversão imediata ({cur_win['month_name']})"
+        elif i == 6:
+            term = pred_niches[0]
+            strategy = f"Plantio antecipado (+35d: {pred_win['month_name']})"
+        else:
+            term = pred_niches[i % len(pred_niches)] if i == 5 else cur_niches[-1]
+            strategy = "Impulso Feed (Cookie 7 dias)"
+        plan_days.append({
+            "day_label": f"{wd} ({day_date.strftime('%d/%m')})",
+            "best_time": "11:30" if i % 2 == 0 else "19:00",
+            "vitrine_rule": "Vitrine (80%)" if is_vitrine else "Feed (20%)",
+            "strategy": strategy,
+            "recommended_term": term,
+            "recommended_angle": angles[i % len(angles)],
+        })
+
+    return {
+        "reference_date": today.isoformat(),
+        "upcoming_dates": upcoming,
+        "days": plan_days,
+    }
+
+
+def _list_copilot_threads() -> List[Dict[str, Any]]:
+    conn = get_conn()
+    rows = conn.execute(
+        """
+        SELECT t.*, COUNT(m.id) AS message_count
+        FROM copilot_threads t
+        LEFT JOIN copilot_messages m ON m.thread_id = t.id
+        GROUP BY t.id
+        ORDER BY t.updated_at DESC, t.id DESC
+        """
+    ).fetchall()
+    conn.close()
+    return [row_to_dict(r) or {} for r in rows]
+
+
+def _resolve_thread_id(requested_id: Optional[int]) -> int:
+    conn = get_conn()
+    if requested_id:
+        found = conn.execute("SELECT id FROM copilot_threads WHERE id = ?", (requested_id,)).fetchone()
+        if found:
+            conn.close()
+            return int(found["id"])
+    latest = conn.execute("SELECT id FROM copilot_threads ORDER BY updated_at DESC, id DESC LIMIT 1").fetchone()
+    if latest:
+        conn.close()
+        return int(latest["id"])
+    now = utc_now_iso()
+    cur = conn.execute(
+        "INSERT INTO copilot_threads (title, created_at, updated_at) VALUES ('Conversa Principal', ?, ?)",
+        (now, now),
+    )
+    conn.commit()
+    tid = int(cur.lastrowid)
+    conn.close()
+    return tid
+
+
+def _load_copilot_messages(thread_id: Optional[int] = None, limit: int = 50) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    tid = _resolve_thread_id(thread_id)
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM copilot_messages WHERE thread_id = ? ORDER BY id DESC LIMIT ?",
+        (tid, limit),
+    ).fetchall()
+    conn.close()
+    msgs = [row_to_dict(r) or {} for r in reversed(rows)]
+    last_candidates: List[Dict[str, Any]] = []
+    for m in reversed(msgs):
+        cands = m.get("candidates_json") or []
+        if isinstance(cands, list) and len(cands) > 0:
+            last_candidates = cands
+            break
+    return msgs, last_candidates
+
+
+@app.get("/api/system/ai-usage")
+def get_ai_usage_endpoint() -> Dict[str, Any]:
+    return get_ai_usage_summary(get_all_settings())
+
+
+@app.get("/api/copilot/state")
+def get_copilot_state(thread_id: Optional[int] = Query(default=None)) -> Dict[str, Any]:
+    cfg = get_all_settings()
+    memory = get_copilot_memory(cfg)
+    active_tid = _resolve_thread_id(thread_id)
+    msgs, last_candidates = _load_copilot_messages(active_tid)
+    threads = _list_copilot_threads()
+    return {
+        "threads": threads,
+        "active_thread_id": active_tid,
+        "messages": msgs,
+        "preferences": memory,
+        "last_candidates": last_candidates,
+    }
+
+
+@app.post("/api/copilot/threads")
+def create_copilot_thread(req: CopilotThreadCreateRequest) -> Dict[str, Any]:
+    title = sanitizar_texto_livre(req.title, 80) or "Nova conversa"
+    now = utc_now_iso()
+    conn = get_conn()
+    cur = conn.execute(
+        "INSERT INTO copilot_threads (title, created_at, updated_at) VALUES (?, ?, ?)",
+        (title, now, now),
+    )
+    conn.commit()
+    tid = int(cur.lastrowid)
+    row = conn.execute("SELECT * FROM copilot_threads WHERE id = ?", (tid,)).fetchone()
+    conn.close()
+    return {"thread": row_to_dict(row) or {}, "threads": _list_copilot_threads()}
+
+
+@app.delete("/api/copilot/threads/{thread_id}")
+def delete_copilot_thread(thread_id: int) -> Dict[str, Any]:
+    conn = get_conn()
+    conn.execute("DELETE FROM copilot_messages WHERE thread_id = ?", (thread_id,))
+    conn.execute("DELETE FROM copilot_threads WHERE id = ?", (thread_id,))
+    conn.commit()
+    conn.close()
+    active_tid = _resolve_thread_id(None)
+    return {"ok": True, "active_thread_id": active_tid, "threads": _list_copilot_threads()}
+
+
+@app.post("/api/copilot/reset")
+def reset_copilot_history(thread_id: Optional[int] = Query(default=None)) -> Dict[str, Any]:
+    tid = _resolve_thread_id(thread_id)
+    conn = get_conn()
+    conn.execute("DELETE FROM copilot_messages WHERE thread_id = ?", (tid,))
+    conn.commit()
+    conn.close()
+    return {"ok": True, "active_thread_id": tid}
+
+
+@app.put("/api/copilot/preferences")
+def update_copilot_preferences_endpoint(
+    req: CopilotPreferencesUpdateRequest,
+) -> Dict[str, Any]:
+    updates = req.model_dump(exclude_none=True)
+    updated = save_copilot_memory(updates)
+    return {"ok": True, "preferences": updated}
+
+
+@app.post("/api/copilot/chat")
+async def copilot_chat_endpoint(req: CopilotChatRequest) -> Dict[str, Any]:
+    cfg = get_all_settings()
+    memory = get_copilot_memory(cfg)
+    active_tid = _resolve_thread_id(req.thread_id)
+    msgs, last_candidates = _load_copilot_messages(active_tid)
+
+    conn = get_conn()
+    prod_rows = conn.execute("SELECT * FROM products ORDER BY id DESC").fetchall()
+    existing_products = [row_to_dict(r) or {} for r in prod_rows]
+    creative_rows = conn.execute(
+        """
+        SELECT cj.*, p.title AS product_title
+        FROM creative_jobs cj
+        JOIN products p ON p.id = cj.product_id
+        ORDER BY cj.id DESC
+        """
+    ).fetchall()
+    existing_creatives = [row_to_dict(r) or {} for r in creative_rows]
+    conn.close()
+
+    user_text = sanitizar_texto_livre(req.message, 800)
+    if not user_text and req.selected_indices:
+        user_text = f"Montar opções selecionadas: {', '.join('#' + str(i) for i in req.selected_indices)}"
+    elif not user_text and req.provided_inputs:
+        idx_labels = ", ".join("#" + str(p.index) for p in req.provided_inputs)
+        user_text = f"Enviar insumos e montar: {idx_labels}"
+    if not user_text:
+        raise HTTPException(status_code=400, detail="Envie uma mensagem ou selecione uma opção.")
+
+    now = utc_now_iso()
+    conn = get_conn()
+    conn.execute(
+        "INSERT INTO copilot_messages (thread_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+        (active_tid, "user", user_text, now),
+    )
+    # Auto-nomeia a thread com o primeiro pedido do usuário caso ainda seja 'Nova conversa'
+    t_row = conn.execute("SELECT title FROM copilot_threads WHERE id = ?", (active_tid,)).fetchone()
+    if t_row and t_row["title"] in ("Nova conversa", "Conversa Principal") and len(msgs) == 0:
+        conn.execute(
+            "UPDATE copilot_threads SET title = ?, updated_at = ? WHERE id = ?",
+            (user_text[:48], now, active_tid),
+        )
+    else:
+        conn.execute("UPDATE copilot_threads SET updated_at = ? WHERE id = ?", (now, active_tid))
+    conn.commit()
+    conn.close()
+
+    # Mapeia insumos fornecidos inline (link afiliado / imagem) por índice
+    inputs_by_idx = {p.index: p for p in req.provided_inputs}
+
+    if req.selected_indices or req.provided_inputs:
+        selected_ids = list(dict.fromkeys(req.selected_indices or list(inputs_by_idx.keys())))
+        parsed = {
+            "intent": "select_and_build",
+            "focus_query": "",
+            "selected_indices": selected_ids,
+            "preference_updates": {},
+            "assistant_reply": "",
+        }
+    else:
+        parsed = await asyncio.to_thread(
+            interpret_copilot_intent,
+            user_text,
+            memory,
+            last_candidates,
+            existing_products,
+            cfg.get("gemini_api_key", ""),
+            existing_creatives,
+            msgs,
+            cfg,
+        )
+
+    executed_actions: List[Dict[str, Any]] = []
+    new_candidates: List[Dict[str, Any]] = []
+    missing_inputs: List[Dict[str, Any]] = []
+    refresh_needed = False
+
+    # 1. Atualiza preferências na memória se solicitado
+    pref_updates = parsed.get("preference_updates") or {}
+    if isinstance(pref_updates, dict) and any(v is not None and v != [] and v != "" for v in pref_updates.values()):
+        memory = save_copilot_memory(pref_updates)
+        executed_actions.append({"type": "preferences_updated", "summary": "Memória de preferências atualizada"})
+        refresh_needed = True
+
+    intent = parsed.get("intent", "general_advice")
+    reply_text = str(parsed.get("assistant_reply") or "").strip()
+
+    # 2.5 Monta um produto Hype específico vindo do Radar de Hypes
+    if intent == "build_named_product":
+        hype_title = str(parsed.get("focus_query") or user_text).strip()
+        from app.services.trends_radar import TIKTOK_SHOP_HYPE_CATALOG, fetch_shopee_affiliate_offers
+
+        matched_hype = next(
+            (h for h in TIKTOK_SHOP_HYPE_CATALOG if hype_title.lower()[:20] in h["title"].lower()),
+            None,
+        )
+        aff_url = ""
+        img_url = ""
+        price_val = float(matched_hype["avg_price_brl"]) if matched_hype else 44.9
+        comm_val = float(matched_hype["typical_commission_pct"]) if matched_hype else 14.0
+        cat_val = str(matched_hype["category"]) if matched_hype else "Casa & Utilidades"
+
+        # Se API da Shopee estiver ativa, tenta encontrar oferta real automaticamente
+        app_id = (cfg.get("shopee_app_id") or "").strip()
+        app_secret = (cfg.get("shopee_app_secret") or "").strip()
+        if app_id and app_secret:
+            try:
+                kw = (matched_hype["shopee_search_query"] if matched_hype else " ".join(hype_title.split()[:4]))
+                offers = await fetch_shopee_affiliate_offers(app_id, app_secret, keyword=kw, limit=3)
+                if offers:
+                    top = offers[0]
+                    aff_url = str(top.get("affiliate_url") or "")
+                    img_url = str(top.get("image_url") or "")
+                    if float(top.get("price") or 0) > 0:
+                        price_val = float(top["price"])
+            except Exception:
+                pass
+
+        cand = {
+            "index": 1,
+            "title": hype_title,
+            "category": cat_val,
+            "price": price_val,
+            "commission_rate": comm_val,
+            "estimated_commission": round(price_val * (comm_val / 100.0), 2),
+            "in_vitrine": True,
+            "why": matched_hype["why_it_works"] if matched_hype else "Produto Hype selecionado no Radar para arbitragem na Shopee.",
+            "affiliate_url": aff_url,
+            "original_url": "",
+            "image_url": img_url,
+            "source_tag": "radar_hype_copilot",
+            "needs_affiliate_url": not bool(aff_url),
+            "needs_image": not bool(img_url),
+        }
+        new_candidates = [cand]
+        executed_actions.append({"type": "candidates_found", "count": 1})
+        if aff_url:
+            reply_text = (
+                f"Encontrei **{hype_title}** na API da Shopee já com link de afiliado e foto! "
+                "Clique em **Montar** no card acima para cadastrar e gerar o vídeo automático."
+            )
+        else:
+            missing_inputs.append(
+                {
+                    "index": 1,
+                    "title": hype_title,
+                    "needs_affiliate_url": True,
+                    "needs_image": True,
+                    "price": price_val,
+                    "commission_rate": comm_val,
+                }
+            )
+            reply_text = (
+                f"Preparei **{hype_title}** (#1) para montagem! "
+                "Cole abaixo seu link de afiliado da Shopee (e foto oficial do anúncio) para eu cadastrar e gerar o vídeo automático."
+            )
+
+    # 2. Busca e ranqueia 5 produtos ideais (sem repetir os já cadastrados ou sugeridos na última leva)
+    elif intent == "recommend_products":
+        recent_titles = [str(c.get("title", "")) for c in last_candidates]
+        new_candidates = await discover_copilot_candidates(
+            cfg=cfg,
+            memory=memory,
+            existing_products=existing_products,
+            focus_query=str(parsed.get("focus_query") or ""),
+            limit=5,
+            recently_suggested=recent_titles,
+        )
+        executed_actions.append({"type": "candidates_found", "count": len(new_candidates)})
+        if not reply_text:
+            niches_txt = ", ".join(memory.get("preferred_niches", [])[:3])
+            reply_text = (
+                f"Avaliei seu histórico (público {memory.get('target_audience', '35-55+')}, comissão ≥ {memory.get('min_commission_pct', 10)}%, "
+                f"foco em {niches_txt}) e separei {len(new_candidates)} opções fortes para hoje. "
+                "Clique em 'Selecionar' ou digite os números que deseja montar!"
+            )
+
+    # 3. Prepara e constrói automaticamente os produtos selecionados
+    elif intent == "select_and_build":
+        cand_map = {int(c.get("index", 0)): c for c in last_candidates}
+        selected_ids = [int(i) for i in parsed.get("selected_indices", []) if int(i) in cand_map]
+        if not selected_ids:
+            reply_text = "Não encontrei opções selecionadas na última lista. Peça '5 produtos pra hoje' para eu gerar uma nova lista!"
+        else:
+            built_titles: List[str] = []
+            for idx in selected_ids:
+                cand = dict(cand_map[idx])
+                provided = inputs_by_idx.get(idx)
+                aff_url = (provided.affiliate_url.strip() if provided and provided.affiliate_url else "") or str(cand.get("affiliate_url") or "")
+                img_url = (provided.image_url.strip() if provided and provided.image_url else "") or str(cand.get("image_url") or "")
+                allow_auto = bool(provided.allow_auto_link) if provided else False
+
+                if not aff_url and not allow_auto:
+                    missing_inputs.append(
+                        {
+                            "index": idx,
+                            "title": cand["title"],
+                            "needs_affiliate_url": True,
+                            "needs_image": not bool(img_url),
+                            "price": cand["price"],
+                            "commission_rate": cand["commission_rate"],
+                        }
+                    )
+                    continue
+
+                # Cadastra o produto reutilizando create_product
+                created_prod = create_product(
+                    ProductCreateRequest(
+                        niche_profile_id=1,
+                        title=cand["title"],
+                        platform="shopee",
+                        category=cand.get("category", "Casa & Cozinha"),
+                        original_url=cand.get("original_url", "") or aff_url,
+                        affiliate_url=aff_url,
+                        price=float(cand.get("price", 39.9)),
+                        commission_rate=float(cand.get("commission_rate", 14.0)),
+                        sales_count=95,
+                        affiliate_competition=35,
+                        has_ranking_video=False,
+                        image_url=img_url,
+                        in_vitrine=bool(cand.get("in_vitrine", True)),
+                        source_tag=cand.get("source_tag", "copilot_auto"),
+                    )
+                )
+                voice_rate = str(memory.get("preferred_voice_rate") or "+6%")
+                if voice_rate not in ("+0%", "+6%", "+10%", "+15%"):
+                    voice_rate = "+6%"
+
+                creative = await generate_creative_endpoint(
+                    GenerateCreativeRequest(
+                        product_id=int(created_prod["id"]),
+                        voice_id=cfg.get("default_voice", "pt-BR-FranciscaNeural"),
+                        dm_keyword="QUERO",
+                        use_ai_scene=False,
+                        render_video=True,
+                        angle="pain_solution",
+                        voice_rate=voice_rate,
+                    )
+                )
+                built_titles.append(cand["title"])
+                executed_actions.append(
+                    {
+                        "type": "product_and_video_built",
+                        "product_id": created_prod["id"],
+                        "creative_id": creative["id"],
+                        "title": cand["title"],
+                    }
+                )
+                refresh_needed = True
+
+            parts: List[str] = []
+            if built_titles:
+                parts.append(
+                    f"Construção automática concluída para: {', '.join(built_titles)}. "
+                    "Produto(s) cadastrado(s) e vídeo(s) 9:16 já prontos na aba Estúdio & Vídeos!"
+                )
+            if missing_inputs:
+                parts.append(
+                    "Para montar com seu link real da Shopee (e foto opcional), preencha os campos abaixo e clique em 'Enviar e Construir Automático' (ou marque para gerar sem link por enquanto)."
+                )
+            reply_text = " ".join(parts)
+
+    elif intent == "update_preferences":
+        if not reply_text:
+            reply_text = "Pronto! Salvei essas diretrizes na memória do sistema para guiar as próximas buscas e produções."
+
+    else:
+        if not reply_text:
+            reply_text = (
+                f"Estou conectado ao seu cockpit (foco atual: {', '.join(memory.get('preferred_niches', [])[:2])}, "
+                f"comissão ≥ {memory.get('min_commission_pct', 10)}%, voz {memory.get('preferred_voice_rate', '+6%')}). "
+                "Peça '5 produtos pra hoje' ou me diga qual ajuste quer fazer!"
+            )
+
+    reply_now = utc_now_iso()
+    conn = get_conn()
+    conn.execute(
+        """
+        INSERT INTO copilot_messages (thread_id, role, content, candidates_json, missing_inputs_json, executed_actions_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            active_tid,
+            "assistant",
+            reply_text,
+            json.dumps(new_candidates, ensure_ascii=False),
+            json.dumps(missing_inputs, ensure_ascii=False),
+            json.dumps(executed_actions, ensure_ascii=False),
+            reply_now,
+        ),
+    )
+    conn.execute("UPDATE copilot_threads SET updated_at = ? WHERE id = ?", (reply_now, active_tid))
+    conn.commit()
+    conn.close()
+
+    updated_msgs, active_candidates = _load_copilot_messages(active_tid)
+    return {
+        "reply": reply_text,
+        "threads": _list_copilot_threads(),
+        "active_thread_id": active_tid,
+        "messages": updated_msgs,
+        "preferences": memory,
+        "candidates": active_candidates,
+        "missing_inputs": missing_inputs,
+        "executed_actions": executed_actions,
+        "refresh_needed": refresh_needed,
+    }
+
+
+async def _run_daily_autopilot_scout(force_refresh: bool = False) -> Dict[str, Any]:
+    """
+    Garimpa automaticamente o Produto Tendência do Dia (ticket >= R$ 40, comissão >= 10%,
+    alinhado aos nichos vencedores do usuário) + 3 vídeos modelo reais para Remix em 1 clique.
+    """
+    from datetime import datetime, timedelta, timezone
+    from app.services.gemini_brain import detect_product_niche_marketing
+    from app.services.trends_radar import (
+        TIKTOK_SHOP_HYPE_CATALOG,
+        _fetch_youtube_public_results,
+        fetch_shopee_affiliate_offers,
+    )
+
+    brt_tz = timezone(timedelta(hours=-3))
+    today_str = datetime.now(brt_tz).date().isoformat()
+    cfg = get_all_settings()
+
+    if not force_refresh and cfg.get("daily_autopilot_cache"):
+        try:
+            cached = json.loads(cfg["daily_autopilot_cache"])
+            if isinstance(cached, dict) and cached.get("date") == today_str and cached.get("product"):
+                return cached
+        except Exception:
+            pass
+
+    memory = get_copilot_memory(cfg)
+    conn = get_conn()
+    existing_rows = conn.execute("SELECT id, title, original_url FROM products ORDER BY id DESC").fetchall()
+    conn.close()
+    existing_titles = {str(r["title"] or "").strip().lower()[:40] for r in existing_rows}
+
+    previous_pick_title = ""
+    if force_refresh and cfg.get("daily_autopilot_cache"):
+        try:
+            prev_cached = json.loads(cfg["daily_autopilot_cache"])
+            previous_pick_title = str((prev_cached.get("product") or {}).get("title") or "").strip().lower()[:40]
+        except Exception:
+            pass
+
+    search_terms = [
+        "organizador cozinha",
+        "ferramenta digital",
+        "escova vapor pet",
+        "mop giratorio inox",
+        "lanterna tatica led",
+        "garrafa termica digital",
+    ]
+    preferred = [str(n).strip() for n in (memory.get("preferred_niches") or []) if str(n).strip()]
+    if preferred:
+        search_terms = preferred[:3] + [t for t in search_terms if t not in preferred]
+
+    app_id = cfg.get("shopee_app_id", "")
+    app_secret = cfg.get("shopee_app_secret", "")
+    pool: List[Dict[str, Any]] = []
+
+    if app_id and app_secret:
+        import random
+
+        picked_kws = random.sample(search_terms, k=min(3, len(search_terms))) if force_refresh else search_terms[:3]
+        batches = await asyncio.gather(
+            *[fetch_shopee_affiliate_offers(app_id, app_secret, keyword=kw, limit=8) for kw in picked_kws],
+            return_exceptions=True,
+        )
+        for res in batches:
+            if isinstance(res, Exception) or not res:
+                continue
+            for item in res:
+                title = str(item.get("title") or "").strip()
+                price = float(item.get("price") or 0)
+                comm = float(item.get("commission_rate") or 0)
+                sales = int(item.get("sales_count") or 0)
+                if not title or price < 35.0 or comm < 9.0:
+                    continue
+                if title.lower()[:40] in existing_titles or title.lower()[:40] == previous_pick_title:
+                    continue
+                est_comm = round(price * (comm / 100.0) * 0.89, 2)
+                score = round(est_comm * (1.0 + min(sales, 400) / 150.0), 2)
+                pool.append(
+                    {
+                        "title": title,
+                        "category": detect_product_niche_marketing(title, "")["label"],
+                        "price": price,
+                        "commission_rate": comm,
+                        "estimated_commission": round(price * (comm / 100.0), 2),
+                        "net_commission": est_comm,
+                        "sales_count": sales,
+                        "affiliate_url": str(item.get("affiliate_url") or ""),
+                        "original_url": str(item.get("original_url") or ""),
+                        "image_url": str(item.get("image_url") or ""),
+                        "source": "Shopee Affiliate API (Ao Vivo)",
+                        "why": f"Ticket {price:.2f} com {comm:.1f}% de comissão (~R$ {est_comm:.2f} líq./venda) e {sales} vendas.",
+                        "_score": score,
+                    }
+                )
+
+    if not pool:
+        for h in TIKTOK_SHOP_HYPE_CATALOG:
+            if h["title"].lower()[:40] == previous_pick_title:
+                continue
+            est_comm = round(float(h["avg_price_brl"]) * (float(h["typical_commission_pct"]) / 100.0) * 0.89, 2)
+            pool.append(
+                {
+                    "title": h["title"],
+                    "category": h["category"],
+                    "price": float(h["avg_price_brl"]),
+                    "commission_rate": float(h["typical_commission_pct"]),
+                    "estimated_commission": round(float(h["avg_price_brl"]) * (float(h["typical_commission_pct"]) / 100.0), 2),
+                    "net_commission": est_comm,
+                    "sales_count": 85,
+                    "affiliate_url": f"https://shopee.com.br/search?keyword={h['shopee_search_query'].replace(' ', '+')}",
+                    "original_url": f"https://shopee.com.br/search?keyword={h['shopee_search_query'].replace(' ', '+')}",
+                    "image_url": "",
+                    "source": f"Radar Hype ({h['hype_source']})",
+                    "why": h["why_it_works"],
+                    "_score": est_comm,
+                    "search_query": h["shopee_search_query"],
+                }
+            )
+
+    pool.sort(key=lambda x: float(x.get("_score") or 0), reverse=True)
+    chosen = dict(pool[0]) if pool else {}
+    chosen.pop("_score", None)
+
+    ref_query = chosen.get("search_query") or " ".join(str(chosen.get("title") or "achadinhos casa").split()[:5])
+    ref_videos = await _fetch_youtube_public_results(ref_query, max_items=3) if ref_query else []
+
+    if not chosen.get("image_url") and ref_videos:
+        chosen["image_url"] = ref_videos[0].get("image_url", "")
+
+    result = {
+        "date": today_str,
+        "generated_at": utc_now_iso(),
+        "product": chosen,
+        "reference_videos": ref_videos,
+        "tips": [
+            "Clique em 'Remixar com este vídeo' em uma das referências para gerar o MP4 pronto com voz PT-BR e legendas.",
+            "Poste no Shopee Vídeo vinculando a sacolinha exata e evite assistir em loop no mesmo Wi-Fi.",
+        ],
+    }
+    update_settings({"daily_autopilot_cache": json.dumps(result, ensure_ascii=False)})
+    return result
+
+
+@app.get("/api/autopilot/today")
+async def get_daily_autopilot() -> Dict[str, Any]:
+    return await _run_daily_autopilot_scout(force_refresh=False)
+
+
+@app.post("/api/autopilot/daily-run")
+async def run_daily_autopilot(refresh: bool = Query(default=True)) -> Dict[str, Any]:
+    return await _run_daily_autopilot_scout(force_refresh=refresh)

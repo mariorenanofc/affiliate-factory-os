@@ -1,0 +1,651 @@
+import json
+import os
+import secrets
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = BASE_DIR / "data"
+MEDIA_DIR = BASE_DIR / "media"
+DB_PATH = DATA_DIR / "affiliate_os.db"
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def get_conn() -> sqlite3.Connection:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    return conn
+
+
+def row_to_dict(row: Optional[sqlite3.Row]) -> Optional[Dict[str, Any]]:
+    if row is None:
+        return None
+    d = dict(row)
+    for key in list(d.keys()):
+        if key.endswith("_json") and isinstance(d[key], str):
+            try:
+                d[key] = json.loads(d[key])
+            except Exception:
+                pass
+    return d
+
+
+def init_db() -> None:
+    conn = get_conn()
+    cur = conn.cursor()
+
+    cur.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS niche_profiles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            slug TEXT NOT NULL UNIQUE,
+            description TEXT NOT NULL,
+            account_label TEXT NOT NULL DEFAULT 'Conta Principal (CPF 1)',
+            vitrine_rule TEXT NOT NULL DEFAULT 'niche_80',
+            target_commission_min REAL NOT NULL DEFAULT 12.0,
+            default_voice TEXT NOT NULL DEFAULT 'pt-BR-FranciscaNeural',
+            accent_color TEXT NOT NULL DEFAULT '#f97316',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS products (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            niche_profile_id INTEGER,
+            title TEXT NOT NULL,
+            platform TEXT NOT NULL DEFAULT 'shopee',
+            category TEXT NOT NULL DEFAULT 'Casa & Cozinha',
+            original_url TEXT NOT NULL DEFAULT '',
+            affiliate_url TEXT NOT NULL DEFAULT '',
+            sub_id TEXT NOT NULL DEFAULT '',
+            price REAL NOT NULL DEFAULT 0.0,
+            commission_rate REAL NOT NULL DEFAULT 15.0,
+            estimated_commission REAL NOT NULL DEFAULT 0.0,
+            sales_count INTEGER NOT NULL DEFAULT 85,
+            affiliate_competition INTEGER NOT NULL DEFAULT 45,
+            has_ranking_video INTEGER NOT NULL DEFAULT 0,
+            blue_ocean_score INTEGER NOT NULL DEFAULT 80,
+            image_url TEXT NOT NULL DEFAULT '',
+            cutout_path TEXT NOT NULL DEFAULT '',
+            in_vitrine INTEGER NOT NULL DEFAULT 1,
+            visual_style TEXT NOT NULL DEFAULT 'studio_lifestyle',
+            compliance_status TEXT NOT NULL DEFAULT 'approved',
+            compliance_notes_json TEXT NOT NULL DEFAULT '[]',
+            source_tag TEXT NOT NULL DEFAULT 'curated_radar',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (niche_profile_id) REFERENCES niche_profiles(id) ON DELETE SET NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS creative_jobs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id INTEGER NOT NULL,
+            hook TEXT NOT NULL,
+            narration_script TEXT NOT NULL,
+            captions_json TEXT NOT NULL DEFAULT '[]',
+            hashtags_shopee TEXT NOT NULL DEFAULT '',
+            hashtags_social TEXT NOT NULL DEFAULT '',
+            dm_keyword TEXT NOT NULL DEFAULT 'QUERO',
+            dm_reply_text TEXT NOT NULL DEFAULT '',
+            visual_prompt TEXT NOT NULL DEFAULT '',
+            voice_id TEXT NOT NULL DEFAULT 'pt-BR-FranciscaNeural',
+            audio_url TEXT NOT NULL DEFAULT '',
+            cutout_url TEXT NOT NULL DEFAULT '',
+            scene_url TEXT NOT NULL DEFAULT '',
+            video_url TEXT NOT NULL DEFAULT '',
+            duration_sec REAL NOT NULL DEFAULT 12.0,
+            render_engine TEXT NOT NULL DEFAULT 'remotion_or_ffmpeg',
+            compliance_audit_json TEXT NOT NULL DEFAULT '{}',
+            channels_json TEXT NOT NULL DEFAULT '["shopee_video","meli_clips","instagram_reels"]',
+            status TEXT NOT NULL DEFAULT 'ready',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS copilot_threads (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS copilot_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            thread_id INTEGER NOT NULL DEFAULT 1,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            candidates_json TEXT NOT NULL DEFAULT '[]',
+            missing_inputs_json TEXT NOT NULL DEFAULT '[]',
+            executed_actions_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS creative_metric_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            creative_job_id INTEGER NOT NULL,
+            views_count INTEGER NOT NULL DEFAULT 0,
+            sales_count INTEGER NOT NULL DEFAULT 0,
+            delta_views INTEGER NOT NULL DEFAULT 0,
+            delta_sales INTEGER NOT NULL DEFAULT 0,
+            recorded_at TEXT NOT NULL,
+            FOREIGN KEY (creative_job_id) REFERENCES creative_jobs(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS dispatch_templates (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_id INTEGER NOT NULL DEFAULT 1,
+            store_key TEXT NOT NULL DEFAULT 'DEFAULT',
+            mode TEXT NOT NULL DEFAULT 'simple',
+            title_emoji TEXT NOT NULL DEFAULT '🛍️',
+            cta_text TEXT NOT NULL DEFAULT '👉Link p/ comprar:',
+            price_before_emoji TEXT NOT NULL DEFAULT '💸',
+            price_after_emoji TEXT NOT NULL DEFAULT '🚨',
+            footer_text TEXT NOT NULL DEFAULT 'Promoção sujeita a alteração de preço e estoque.',
+            raw_template TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            UNIQUE(profile_id, store_key)
+        );
+
+        CREATE TABLE IF NOT EXISTS story_templates (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_id INTEGER NOT NULL DEFAULT 1,
+            variant TEXT NOT NULL DEFAULT 'default',
+            layout TEXT NOT NULL DEFAULT 'padrao',
+            colors_json TEXT NOT NULL DEFAULT '{}',
+            background_image_url TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            UNIQUE(profile_id, variant)
+        );
+
+        CREATE TABLE IF NOT EXISTS coupons (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_id INTEGER NOT NULL DEFAULT 1,
+            store_key TEXT NOT NULL DEFAULT 'shopee',
+            code TEXT NOT NULL,
+            discount_value TEXT NOT NULL DEFAULT '',
+            discount_type TEXT NOT NULL DEFAULT 'percent',
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            coupon_url TEXT NOT NULL DEFAULT '',
+            expires_at TEXT NOT NULL DEFAULT '',
+            is_featured INTEGER NOT NULL DEFAULT 0,
+            last_used_at TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS bio_links (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_id INTEGER NOT NULL DEFAULT 1,
+            label TEXT NOT NULL,
+            url TEXT NOT NULL,
+            icon_key TEXT NOT NULL DEFAULT 'link',
+            accent_color TEXT NOT NULL DEFAULT '#ea580c',
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            clicks_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS group_rotators (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_id INTEGER NOT NULL DEFAULT 1,
+            slug TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS group_rotator_targets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            rotator_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            invite_url TEXT NOT NULL,
+            current_members INTEGER NOT NULL DEFAULT 1,
+            max_members INTEGER NOT NULL DEFAULT 1024,
+            clicks_count INTEGER NOT NULL DEFAULT 0,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY (rotator_id) REFERENCES group_rotators(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE IF NOT EXISTS scheduled_dispatches (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_id INTEGER NOT NULL DEFAULT 1,
+            product_id INTEGER,
+            channel TEXT NOT NULL DEFAULT 'telegram',
+            target_group TEXT NOT NULL DEFAULT '',
+            origin TEXT NOT NULL DEFAULT 'manual',
+            store_key TEXT NOT NULL DEFAULT 'shopee',
+            payload_text TEXT NOT NULL DEFAULT '',
+            media_url TEXT NOT NULL DEFAULT '',
+            scheduled_for TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            sent_at TEXT NOT NULL DEFAULT '',
+            error_message TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS autopilot_routines (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_id INTEGER NOT NULL DEFAULT 1,
+            title TEXT NOT NULL,
+            cron_time TEXT NOT NULL DEFAULT '07:00',
+            days_of_week TEXT NOT NULL DEFAULT 'mon,tue,wed,thu,fri,sat,sun',
+            niche_keywords TEXT NOT NULL DEFAULT '',
+            max_price_brl REAL NOT NULL DEFAULT 100.0,
+            min_commission_pct REAL NOT NULL DEFAULT 10.0,
+            target_channel TEXT NOT NULL DEFAULT 'telegram',
+            is_active INTEGER NOT NULL DEFAULT 1,
+            last_run_at TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS group_monitoring_rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_id INTEGER NOT NULL DEFAULT 1,
+            source_group_name TEXT NOT NULL,
+            target_channel TEXT NOT NULL DEFAULT 'telegram',
+            target_group TEXT NOT NULL DEFAULT '',
+            active_start_hour TEXT NOT NULL DEFAULT '08:00',
+            active_end_hour TEXT NOT NULL DEFAULT '22:00',
+            is_active INTEGER NOT NULL DEFAULT 1,
+            captured_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS site_banners (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_id INTEGER NOT NULL DEFAULT 1,
+            banner_type TEXT NOT NULL DEFAULT 'hero',
+            title TEXT NOT NULL,
+            image_url TEXT NOT NULL,
+            target_url TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS site_posts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_id INTEGER NOT NULL DEFAULT 1,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            content TEXT NOT NULL DEFAULT '',
+            cover_url TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT 'Resenha',
+            status TEXT NOT NULL DEFAULT 'published',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+
+    # Safe migrations for metrics and publish timestamp columns on creative_jobs
+    for col_def in (
+        "views_count INTEGER DEFAULT 0",
+        "sales_count INTEGER DEFAULT 0",
+        "published_at TEXT NOT NULL DEFAULT ''",
+    ):
+        try:
+            cur.execute(f"ALTER TABLE creative_jobs ADD COLUMN {col_def}")
+        except Exception:
+            pass
+
+    # Safe migrations on niche_profiles (Perfis, Bio & Site Config)
+    for col_def in (
+        "avatar_url TEXT NOT NULL DEFAULT ''",
+        "bio_title TEXT NOT NULL DEFAULT ''",
+        "bio_description TEXT NOT NULL DEFAULT ''",
+        "site_theme_json TEXT NOT NULL DEFAULT '{}'",
+        "publish_delay_minutes INTEGER NOT NULL DEFAULT 0",
+        "show_coupon_interstitial INTEGER NOT NULL DEFAULT 0",
+    ):
+        try:
+            cur.execute(f"ALTER TABLE niche_profiles ADD COLUMN {col_def}")
+        except Exception:
+            pass
+
+    # Safe migrations on products (Oferta, Cupom, Gatilho, Atraso Anti-Concorrente)
+    for col_def in (
+        "old_price REAL NOT NULL DEFAULT 0.0",
+        "coupon_code TEXT NOT NULL DEFAULT ''",
+        "sales_trigger TEXT NOT NULL DEFAULT ''",
+        "extra_info TEXT NOT NULL DEFAULT ''",
+        "public_after TEXT NOT NULL DEFAULT ''",
+        "price_alert_state TEXT NOT NULL DEFAULT ''",
+    ):
+        try:
+            cur.execute(f"ALTER TABLE products ADD COLUMN {col_def}")
+        except Exception:
+            pass
+
+    # Performance indexes for high-scale CRM queries (hundreds/thousands of products & jobs)
+    for idx_sql in (
+        "CREATE INDEX IF NOT EXISTS idx_products_created ON products(created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_products_category ON products(category)",
+        "CREATE INDEX IF NOT EXISTS idx_products_profile ON products(niche_profile_id)",
+        "CREATE INDEX IF NOT EXISTS idx_creatives_product ON creative_jobs(product_id)",
+        "CREATE INDEX IF NOT EXISTS idx_creatives_status_created ON creative_jobs(status, created_at DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_snapshots_job_date ON creative_metric_snapshots(creative_job_id, recorded_at DESC)",
+    ):
+        try:
+            cur.execute(idx_sql)
+        except Exception:
+            pass
+
+    # Safe migration for thread_id on existing copilot_messages
+    try:
+        cur.execute("ALTER TABLE copilot_messages ADD COLUMN thread_id INTEGER NOT NULL DEFAULT 1")
+    except Exception:
+        pass
+
+    cur.execute("SELECT COUNT(*) as cnt FROM copilot_threads")
+    if cur.fetchone()["cnt"] == 0:
+        now_seed = utc_now_iso()
+        cur.execute(
+            "INSERT INTO copilot_threads (id, title, created_at, updated_at) VALUES (1, 'Conversa Principal', ?, ?)",
+            (now_seed, now_seed),
+        )
+
+    # Seed default settings if missing
+    default_settings = {
+        "gemini_api_key": os.environ.get("GEMINI_API_KEY", ""),
+        "shopee_app_id": os.environ.get("SHOPEE_APP_ID", ""),
+        "shopee_app_secret": os.environ.get("SHOPEE_APP_SECRET", ""),
+        "meli_access_token": os.environ.get("MELI_ACCESS_TOKEN", ""),
+        "meli_affiliate_tag": os.environ.get("MELI_AFFILIATE_TAG", ""),
+        "youtube_api_key": os.environ.get("YOUTUBE_API_KEY", ""),
+        "default_voice": "pt-BR-FranciscaNeural",
+        "video_engine_mode": "hybrid_smart",
+        "daily_goal_target": "3",
+        "telegram_bot_token": os.environ.get("TELEGRAM_BOT_TOKEN", ""),
+        "telegram_admin_chat_id": "",
+        "telegram_channel_id": "",
+        "shopee_video_extra_info": "",
+        "mcp_access_token": os.environ.get("MCP_ACCESS_TOKEN", secrets.token_urlsafe(24)),
+        "bot_behavior_json": json.dumps(
+            {
+                "auto_coupon_flow": True,
+                "always_show_edit_dialog": False,
+                "disable_auto_coupon_apply": False,
+                "disable_post_group": False,
+                "use_raw_product_image": False,
+                "disable_unit_price": False,
+                "no_reuse_sales_trigger": False,
+                "no_reuse_extra_info": False,
+                "no_reuse_cached_title": False,
+                "auto_sales_trigger_ai": True,
+            },
+            ensure_ascii=False,
+        ),
+        "copilot_memory": json.dumps(
+            {
+                "preferred_niches": [
+                    "Casa & Cozinha",
+                    "Ferramentas & Utilidades",
+                    "Limpeza Prática",
+                ],
+                "avoid_niches": ["Brinquedos sem Comissão Extra"],
+                "min_commission_pct": 10.0,
+                "target_audience": "35-55+ prático",
+                "preferred_voice_rate": "+6%",
+                "require_extra_commission": True,
+                "notes": "Priorizar produtos com Comissão Extra (>=10%) e utilidade direta para casa, cozinha e ferramentas.",
+            },
+            ensure_ascii=False,
+        ),
+    }
+    now = utc_now_iso()
+    for k, v in default_settings.items():
+        cur.execute(
+            "INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+            (k, v, now),
+        )
+
+    # Seed default dispatch template & story template for profile 1
+    cur.execute(
+        """
+        INSERT OR IGNORE INTO dispatch_templates (
+            profile_id, store_key, mode, title_emoji, cta_text,
+            price_before_emoji, price_after_emoji, footer_text, raw_template, updated_at
+        ) VALUES (
+            1, 'DEFAULT', 'simple', '🛍️', '👉Link p/ comprar:',
+            '💸', '🚨', 'Promoção sujeita a alteração de preço e estoque.',
+            '{{#gatilho_de_venda}}🔥 {{gatilho_de_venda}}\n\n{{/gatilho_de_venda}}🛍️ *{{titulo}}*\n{{#preco_de}}~{{preco_de}}~ {{/preco_de}}💸 *{{preco_por}}* 🚨\n{{#cupom}}🎟️ Use o cupom: *{{cupom}}*\n{{/cupom}}{{#informacao_extra}}ℹ️ {{informacao_extra}}\n{{/informacao_extra}}\n👉 *Compre aqui:* {{link_comissionado}}',
+            ?
+        )
+        """,
+        (now,),
+    )
+    cur.execute(
+        """
+        INSERT OR IGNORE INTO story_templates (
+            profile_id, variant, layout, colors_json, background_image_url, updated_at
+        ) VALUES (
+            1, 'default', 'padrao', ?, '', ?
+        )
+        """,
+        (
+            json.dumps(
+                {
+                    "product_name": "#0f172a",
+                    "old_price": "#64748b",
+                    "new_price": "#ea580c",
+                    "price_bg": "#fff7ed",
+                    "installment": "#1e293b",
+                }
+            ),
+            now,
+        ),
+    )
+
+    # Seed multi-niche profiles (Bruna's 80/20 & Multi-Account strategy)
+    cur.execute("SELECT COUNT(*) as cnt FROM niche_profiles")
+    if cur.fetchone()["cnt"] == 0:
+        profiles = [
+            (
+                "Casa & Cozinha Inteligente (80% Vitrine)",
+                "casa-cozinha",
+                "Utensílios práticos, organização e limpeza rápida. Altíssimo CTR para plantar o cookie de 7 dias na Shopee e aprovação fácil no ML Clips.",
+                "Conta Principal (CPF 1)",
+                "niche_80",
+                14.0,
+                "pt-BR-FranciscaNeural",
+                "#f97316",
+                now,
+            ),
+            (
+                "Gadgets, Mesa & Tech Útil (80% Vitrine)",
+                "gadgets-tech",
+                "Suportes articulados, iluminação LED, cabos magnéticos e acessórios de home office com apelo visual imediato.",
+                "Conta Secundária / Parceiro (CPF 2)",
+                "niche_80",
+                12.0,
+                "pt-BR-AntonioNeural",
+                "#06b6d4",
+                now,
+            ),
+            (
+                "Oportunidades Virais & Sazonais (20% Fora da Vitrine)",
+                "oportunidades-20",
+                "Produtos sazonais (Verão, Volta às Aulas, Presentes) postados apenas no feed de vídeos sem bagunçar a vitrine nichada do Instagram.",
+                "Conta Principal (CPF 1)",
+                "random_20_no_vitrine",
+                15.0,
+                "pt-BR-FranciscaNeural",
+                "#8b5cf6",
+                now,
+            ),
+        ]
+        cur.executemany(
+            """
+            INSERT INTO niche_profiles
+            (name, slug, description, account_label, vitrine_rule, target_commission_min, default_voice, accent_color, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            profiles,
+        )
+
+    # Seed initial high-potential Blue Ocean products if empty so the dashboard is alive on first boot
+    cur.execute("SELECT COUNT(*) as cnt FROM products")
+    if cur.fetchone()["cnt"] == 0:
+        seed_products = [
+            (
+                1,
+                "Mini Seladora Portátil Recarregável USB 2 em 1 Corta e Fecha Embalagens",
+                "shopee",
+                "Casa & Cozinha",
+                "https://shopee.com.br/search?keyword=mini+seladora+portatil+usb",
+                "https://s.shopee.com.br/demo-seladora?sub_id1=shopee_video",
+                "casa_cozinha_v1",
+                29.90,
+                18.0,
+                5.38,
+                94,
+                38,
+                0,
+                94,
+                "",
+                "",
+                1,
+                "studio_lifestyle",
+                "approved",
+                json.dumps([
+                    "Comissão excelente (18%) acima da meta de 12%.",
+                    "Demanda validada (94 vendas) sem saturação de afiliados (38 promovendo).",
+                    "Zero vídeos no ranking do anúncio — janela Oceano Azul aberta.",
+                    "Produto 'isca' perfeito para ativar o Cookie de 7 dias da Shopee."
+                ], ensure_ascii=False),
+                "blue_ocean_seed",
+                now,
+            ),
+            (
+                1,
+                "Dispenser Automático de Sabão Líquido Sensor Infravermelho Espuma USB",
+                "mercadolivre",
+                "Casa & Cozinha",
+                "https://lista.mercadolivre.com.br/dispenser-automatico-sabao-espuma-sensor",
+                "https://mercadolivre.com/sec/demo-dispenser",
+                "meli_clips_v1",
+                64.90,
+                14.5,
+                9.41,
+                132,
+                51,
+                0,
+                89,
+                "",
+                "",
+                1,
+                "studio_lifestyle",
+                "approved",
+                json.dumps([
+                    "Forte apelo visual em vídeo vertical (espuma automática sem toque).",
+                    "Apto para Shopee Vídeo, ML Clips e Instagram Dark simultaneamente."
+                ], ensure_ascii=False),
+                "blue_ocean_seed",
+                now,
+            ),
+            (
+                3,
+                "Bolsa Térmica Impermeável Grande Lancheira Fitness Praia e Volta às Aulas",
+                "shopee",
+                "Sazonal Verão & Aulas",
+                "https://shopee.com.br/search?keyword=bolsa+termica+impermeavel+lancheira",
+                "https://s.shopee.com.br/demo-bolsa-termica?sub_id1=sazonal_20",
+                "sazonal_verao_v1",
+                47.50,
+                19.0,
+                9.03,
+                76,
+                29,
+                0,
+                96,
+                "",
+                "",
+                0,
+                "studio_lifestyle",
+                "approved",
+                json.dumps([
+                    "Janela Sazonal T-35 dias: Pico duplo (Verão/Praia + Volta às Aulas).",
+                    "Regra 80/20 aplicada: Marcado para NÃO ir à vitrine principal para manter coerência do perfil."
+                ], ensure_ascii=False),
+                "seasonal_forecast",
+                now,
+            ),
+            (
+                2,
+                "Luminária de Monitor Barra LED Assimétrica USB Leitura Sem Reflexo",
+                "mercadolivre",
+                "Gadgets & Setup",
+                "https://lista.mercadolivre.com.br/barra-led-monitor-assimetrica",
+                "https://mercadolivre.com/sec/demo-lightbar",
+                "tech_setup_v1",
+                89.90,
+                13.0,
+                11.69,
+                118,
+                62,
+                0,
+                87,
+                "",
+                "",
+                1,
+                "dark_desk_glow",
+                "approved",
+                json.dumps([
+                    "Ticket médio maior (R$ 89,90) com ótima comissão unitária (R$ 11,69).",
+                    "Demonstração antes/depois de iluminação retém audiência nos primeiros 3 segundos."
+                ], ensure_ascii=False),
+                "viral_gringa_radar",
+                now,
+            ),
+        ]
+        cur.executemany(
+            """
+            INSERT INTO products (
+                niche_profile_id, title, platform, category, original_url, affiliate_url, sub_id,
+                price, commission_rate, estimated_commission, sales_count, affiliate_competition,
+                has_ranking_video, blue_ocean_score, image_url, cutout_path, in_vitrine,
+                visual_style, compliance_status, compliance_notes_json, source_tag, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            seed_products,
+        )
+
+    conn.commit()
+    conn.close()
+
+
+def get_all_settings() -> Dict[str, str]:
+    conn = get_conn()
+    rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    conn.close()
+    return {r["key"]: r["value"] for r in rows}
+
+
+def update_settings(updates: Dict[str, str]) -> Dict[str, str]:
+    conn = get_conn()
+    now = utc_now_iso()
+    for k, v in updates.items():
+        if v is not None:
+            conn.execute(
+                """
+                INSERT INTO settings (key, value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+                """,
+                (k, str(v).strip(), now),
+            )
+    conn.commit()
+    conn.close()
+    return get_all_settings()

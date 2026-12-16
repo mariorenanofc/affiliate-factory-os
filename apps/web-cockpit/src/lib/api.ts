@@ -1,0 +1,62 @@
+import { urlSegura } from "./sanitization";
+
+export const API_BASE =
+  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+export function mediaUrl(path?: string): string {
+  if (!path) return "";
+  if (path.startsWith("http://") || path.startsWith("https://")) {
+    return urlSegura(path);
+  }
+  const cleanRel = path.startsWith("/") ? path : `/${path}`;
+  return `${API_BASE}${cleanRel}`;
+}
+
+interface ErrorPayload {
+  detail?: string;
+}
+
+export async function apiFetch<T>(
+  endpoint: string,
+  options?: RequestInit,
+  timeoutMs = 25000
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${endpoint}`, {
+      ...options,
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        ...(options?.headers || {}),
+      },
+      cache: "no-store",
+    });
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error(
+        "A operação demorou mais do que o esperado e foi cancelada com segurança. Tente novamente."
+      );
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
+
+  if (!res.ok) {
+    let detail = `Não foi possível concluir a operação (código ${res.status}).`;
+    try {
+      const errJson = (await res.json()) as ErrorPayload;
+      if (typeof errJson.detail === "string" && errJson.detail.trim()) {
+        detail = errJson.detail;
+      }
+    } catch {
+      // mantém mensagem humanizada padrão
+    }
+    throw new Error(detail);
+  }
+  return (await res.json()) as T;
+}

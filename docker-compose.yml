@@ -1,0 +1,29 @@
+services:
+  intelligence-api:
+    build:
+      context: ./services/intelligence-api
+      dockerfile: Dockerfile
+    container_name: affiliate-intelligence-api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env.production
+    volumes:
+      - affiliate_data:/app/data
+
+  web-cockpit:
+    build:
+      context: ./apps/web-cockpit
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE: ${NEXT_PUBLIC_API_BASE:-https://api.seudominio.com}
+    container_name: affiliate-web-cockpit
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    depends_on:
+      - intelligence-api
+
+volumes:
+  affiliate_data:

@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: affiliate-factory-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./services/intelligence-api/Dockerfile
+    dockerContext: ./services/intelligence-api
+    healthCheckPath: /api/health
+    envVars:
+      - key: ALLOWED_ORIGINS
+        value: https://affiliate-factory.vercel.app,http://localhost:3000
+      - key: MCP_ACCESS_TOKEN
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: SHOPEE_APP_ID
+        sync: false
+      - key: SHOPEE_APP_SECRET
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false

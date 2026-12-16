@@ -1,0 +1,11 @@
+{
+  "name": "affiliate-factory-os",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ecossistema Inteligente, Agente Conselheiro Estratégico e Fábrica Criativa Semiautônoma para Afiliados Shopee & Mercado Livre",
+  "scripts": {
+    "dev:api": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/start-api.ps1",
+    "dev:web": "npm --prefix apps/web-cockpit run dev",
+    "dev": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/start-all.ps1"
+  }
+}

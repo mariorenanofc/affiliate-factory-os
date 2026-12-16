@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Affiliate Factory OS</title>
+    <style>
+      body {
+        width: 340px;
+        margin: 0;
+        padding: 14px;
+        font-family: system-ui, -apple-system, sans-serif;
+        background: #0f172a;
+        color: #f8fafc;
+      }
+      .hdr {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 10px;
+      }
+      .title {
+        font-size: 13px;
+        font-weight: 800;
+      }
+      .badge {
+        font-size: 10px;
+        font-weight: 700;
+        background: #ea580c;
+        color: #fff;
+        padding: 2px 7px;
+        border-radius: 999px;
+      }
+      .box {
+        background: #1e293b;
+        border: 1px solid #334155;
+        border-radius: 12px;
+        padding: 10px;
+        margin-bottom: 10px;
+        font-size: 11px;
+        word-break: break-all;
+      }
+      button {
+        width: 100%;
+        border: 0;
+        border-radius: 10px;
+        padding: 10px;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+        background: #ea580c;
+        color: #fff;
+      }
+      button.sec {
+        background: #334155;
+        margin-top: 6px;
+      }
+      textarea {
+        width: 100%;
+        box-sizing: border-box;
+        min-height: 110px;
+        margin-top: 8px;
+        background: #0b141a;
+        color: #e2e8f0;
+        border: 1px solid #334155;
+        border-radius: 10px;
+        padding: 8px;
+        font-size: 11px;
+      }
+      #status {
+        font-size: 11px;
+        color: #fb923c;
+        margin-top: 8px;
+      }
+      img#storyPreview {
+        width: 140px;
+        border-radius: 10px;
+        display: block;
+        margin: 8px auto 0;
+        border: 1px solid #334155;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="hdr">
+      <span class="title">Affiliate Factory OS</span>
+      <span class="badge">Capturador</span>
+    </div>
+    <div class="box" id="tabUrl">Lendo aba atual...</div>
+    <button id="btnGenerate">Gerar Promoção + Story 9:16</button>
+    <div id="status"></div>
+    <div id="resultArea" style="display: none;">
+      <textarea id="dispatchOut"></textarea>
+      <button class="sec" id="btnCopy">Copiar Texto de Disparo</button>
+      <img id="storyPreview" alt="Story PNG" />
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

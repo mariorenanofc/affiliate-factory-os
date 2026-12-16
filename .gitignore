@@ -1,0 +1,25 @@
+# Node / Next.js
+node_modules/
+.next/
+out/
+dist/
+npm-debug.log*
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Dados locais, banco SQLite, mídias e segredos (NUNCA subir para o GitHub)
+data/
+services/intelligence-api/media/
+services/intelligence-api/*.db
+*.db
+*.sqlite
+*.sqlite3
+.env
+.env.local
+.env.production
+*.log
