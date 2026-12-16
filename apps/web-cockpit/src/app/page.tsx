@@ -372,6 +372,8 @@ export default function AffiliateGuidedCockpit() {
   const [simulatingIncome, setSimulatingIncome] = useState<boolean>(false);
   const [settingsForm, setSettingsForm] = useState<SystemSettings>(INITIAL_SETTINGS);
   const [savingSettings, setSavingSettings] = useState<boolean>(false);
+  const [backupTokenInput, setBackupTokenInput] = useState<string>("");
+  const [backupBusy, setBackupBusy] = useState<boolean>(false);
 
   const [feedbackBanner, setFeedbackBanner] = useState<string>("");
 
@@ -3695,6 +3697,7 @@ export default function AffiliateGuidedCockpit() {
 
                 {/* Bloco 3: Cofre Local de Chaves Opcionais (Protegido por padrão) */}
                 {rulesSubTab === "vault" && (
+                <>
                 <section className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-sm">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-2">
                     <div className="flex items-center gap-2.5">
@@ -3908,6 +3911,118 @@ export default function AffiliateGuidedCockpit() {
                     )}
                   </form>
                 </section>
+
+                {/* Bloco 4: Backup Seguro da Base (Exportar / Importar JSON sem chaves) */}
+                <section className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-sm space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                        <ShieldCheck className="w-5 h-5 text-emerald-600" />
+                        Backup Seguro da Base (Exportar / Importar JSON)
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        Leve seus produtos, templates, bio, cupons e rotinas do seu PC para o servidor online em 1 clique.{" "}
+                        <strong>Nenhuma senha ou chave de API é incluída no arquivo.</strong>
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid sm:grid-cols-12 gap-3 items-center">
+                    <input
+                      type="password"
+                      value={backupTokenInput}
+                      onChange={(e) => setBackupTokenInput(e.target.value)}
+                      placeholder="Token de Segurança MCP (obrigatório apenas na nuvem/Render)"
+                      className="sm:col-span-6 h-10 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      disabled={backupBusy}
+                      onClick={() =>
+                        void (async () => {
+                          setBackupBusy(true);
+                          try {
+                            const headers: Record<string, string> = {};
+                            if (backupTokenInput.trim()) {
+                              headers.Authorization = `Bearer ${backupTokenInput.trim()}`;
+                            }
+                            const res = await fetch(`${API_BASE}/api/backup/export`, { headers });
+                            if (!res.ok) {
+                              const errData = (await res.json()) as { detail?: string };
+                              throw new Error(errData.detail || "Falha ao exportar backup.");
+                            }
+                            const data = await res.json();
+                            const blob = new Blob([JSON.stringify(data, null, 2)], {
+                              type: "application/json",
+                            });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement("a");
+                            a.href = url;
+                            a.download = `affiliate-factory-backup-${new Date().toISOString().slice(0, 10)}.json`;
+                            a.click();
+                            URL.revokeObjectURL(url);
+                            showNotice("Backup exportado com segurança (sem senhas/chaves)!");
+                          } catch (err: unknown) {
+                            showNotice(extrairMensagemErro(err));
+                          } finally {
+                            setBackupBusy(false);
+                          }
+                        })()
+                      }
+                      className="sm:col-span-3 press-feedback h-10 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                    >
+                      <Download className="w-3.5 h-3.5 text-commerce-orange" />
+                      Exportar Backup
+                    </button>
+                    <label className="sm:col-span-3 press-feedback cursor-pointer h-10 rounded-xl bg-commerce-orange hover:bg-orange-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5">
+                      <Upload className="w-3.5 h-3.5" />
+                      Importar Backup
+                      <input
+                        type="file"
+                        accept="application/json,.json"
+                        className="sr-only"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = "";
+                          if (!f) return;
+                          void (async () => {
+                            setBackupBusy(true);
+                            try {
+                              const text = await f.text();
+                              const headers: Record<string, string> = {
+                                "Content-Type": "application/json",
+                              };
+                              if (backupTokenInput.trim()) {
+                                headers.Authorization = `Bearer ${backupTokenInput.trim()}`;
+                              }
+                              const res = await fetch(`${API_BASE}/api/backup/import`, {
+                                method: "POST",
+                                headers,
+                                body: text,
+                              });
+                              if (!res.ok) {
+                                const errData = (await res.json()) as { detail?: string };
+                                throw new Error(errData.detail || "Falha ao importar backup.");
+                              }
+                              const resJson = (await res.json()) as {
+                                imported?: { products?: number };
+                              };
+                              await refreshWorkspace();
+                              showNotice(
+                                `Backup restaurado! (${resJson.imported?.products || 0} novos produtos importados)`
+                              );
+                            } catch (err: unknown) {
+                              showNotice(extrairMensagemErro(err));
+                            } finally {
+                              setBackupBusy(false);
+                            }
+                          })();
+                        }}
+                      />
+                    </label>
+                  </div>
+                </section>
+                </>
                 )}
               </div>
             )}

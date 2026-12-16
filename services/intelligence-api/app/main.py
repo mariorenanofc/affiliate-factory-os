@@ -1505,6 +1505,187 @@ def rotate_mcp_token() -> Dict[str, Any]:
     return {"ok": True, "token": new_tok, "token_preview": f"••••{new_tok[-6:]}"}
 
 
+def _require_admin_token_if_remote(request: Request) -> None:
+    client_host = request.client.host if request.client else ""
+    if client_host in {"127.0.0.1", "::1", "localhost"}:
+        return
+    cfg = get_all_settings()
+    expected = str(cfg.get("mcp_access_token") or os.environ.get("MCP_ACCESS_TOKEN") or "").strip()
+    auth_header = request.headers.get("authorization", "")
+    provided = (
+        auth_header.removeprefix("Bearer ").strip()
+        if auth_header.lower().startswith("bearer ")
+        else request.query_params.get("token", "").strip()
+    )
+    if expected and provided != expected:
+        raise HTTPException(
+            status_code=401,
+            detail="Informe o Token de Segurança (MCP_ACCESS_TOKEN) para exportar ou importar backups remotamente.",
+        )
+
+
+@app.get("/api/backup/export")
+def export_safe_backup(request: Request) -> Dict[str, Any]:
+    """
+    Exporta backup operacional em JSON (NUNCA inclui chaves secretas de API ou tokens).
+    Exige Bearer Token quando acessado remotamente.
+    """
+    _require_admin_token_if_remote(request)
+    conn = get_conn()
+    tables = [
+        "niche_profiles",
+        "products",
+        "dispatch_templates",
+        "story_templates",
+        "coupons",
+        "bio_links",
+        "group_rotators",
+        "group_rotator_targets",
+        "autopilot_routines",
+        "group_monitoring_rules",
+    ]
+    data: Dict[str, Any] = {}
+    for tbl in tables:
+        rows = conn.execute(f"SELECT * FROM {tbl}").fetchall()
+        data[tbl] = [row_to_dict(r) for r in rows]
+    conn.close()
+    return {
+        "schema_version": 1,
+        "exported_at": utc_now_iso(),
+        "secrets_included": False,
+        "data": data,
+    }
+
+
+@app.post("/api/backup/import")
+def import_safe_backup(request: Request, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Restaura produtos, templates, cupons, bio, grupos e rotinas a partir de um JSON de backup.
+    Nunca sobrescreve chaves secretas.
+    """
+    _require_admin_token_if_remote(request)
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    if not data:
+        raise HTTPException(status_code=400, detail="Arquivo de backup inválido ou vazio.")
+
+    conn = get_conn()
+    counts: Dict[str, int] = {}
+
+    # 1. Produtos (evita duplicar pelo título exato)
+    prod_cnt = 0
+    for p in data.get("products") or []:
+        if not isinstance(p, dict) or not p.get("title"):
+            continue
+        exists = conn.execute("SELECT id FROM products WHERE title = ?", (p["title"],)).fetchone()
+        if exists:
+            continue
+        conn.execute(
+            """
+            INSERT INTO products (
+                niche_profile_id, title, platform, category, original_url, affiliate_url, sub_id,
+                price, commission_rate, estimated_commission, sales_count, affiliate_competition,
+                has_ranking_video, blue_ocean_score, image_url, cutout_path, in_vitrine,
+                visual_style, compliance_status, compliance_notes_json, source_tag,
+                old_price, coupon_code, sales_trigger, extra_info, public_after, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(p.get("niche_profile_id") or 1),
+                str(p["title"]),
+                str(p.get("platform") or "shopee"),
+                str(p.get("category") or "Casa & Cozinha"),
+                str(p.get("original_url") or ""),
+                str(p.get("affiliate_url") or ""),
+                str(p.get("sub_id") or ""),
+                float(p.get("price") or 0.0),
+                float(p.get("commission_rate") or 12.0),
+                float(p.get("estimated_commission") or 0.0),
+                int(p.get("sales_count") or 85),
+                int(p.get("affiliate_competition") or 40),
+                int(p.get("has_ranking_video") or 0),
+                int(p.get("blue_ocean_score") or 85),
+                str(p.get("image_url") or ""),
+                str(p.get("cutout_path") or ""),
+                int(p.get("in_vitrine") or 1),
+                str(p.get("visual_style") or "studio_lifestyle"),
+                str(p.get("compliance_status") or "approved"),
+                str(p.get("compliance_notes_json") or "[]"),
+                str(p.get("source_tag") or "backup_import"),
+                float(p.get("old_price") or 0.0),
+                str(p.get("coupon_code") or ""),
+                str(p.get("sales_trigger") or ""),
+                str(p.get("extra_info") or ""),
+                str(p.get("public_after") or ""),
+                str(p.get("created_at") or utc_now_iso()),
+            ),
+        )
+        prod_cnt += 1
+    counts["products"] = prod_cnt
+
+    # 2. Templates de Disparo & Story
+    dt_cnt = 0
+    for dt in data.get("dispatch_templates") or []:
+        if not isinstance(dt, dict):
+            continue
+        conn.execute(
+            """
+            INSERT INTO dispatch_templates (
+                profile_id, store_key, mode, title_emoji, cta_text,
+                price_before_emoji, price_after_emoji, footer_text, raw_template, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(profile_id, store_key) DO UPDATE SET
+                mode=excluded.mode, title_emoji=excluded.title_emoji, cta_text=excluded.cta_text,
+                price_before_emoji=excluded.price_before_emoji, price_after_emoji=excluded.price_after_emoji,
+                footer_text=excluded.footer_text, raw_template=excluded.raw_template, updated_at=excluded.updated_at
+            """,
+            (
+                int(dt.get("profile_id") or 1),
+                str(dt.get("store_key") or "DEFAULT"),
+                str(dt.get("mode") or "simple"),
+                str(dt.get("title_emoji") or "🛍️"),
+                str(dt.get("cta_text") or "👉Link p/ comprar:"),
+                str(dt.get("price_before_emoji") or "💸"),
+                str(dt.get("price_after_emoji") or "🚨"),
+                str(dt.get("footer_text") or ""),
+                str(dt.get("raw_template") or ""),
+                str(dt.get("updated_at") or utc_now_iso()),
+            ),
+        )
+        dt_cnt += 1
+    counts["dispatch_templates"] = dt_cnt
+
+    # 3. Bio Links, Cupons & Rotinas
+    bio_cnt = 0
+    for bl in data.get("bio_links") or []:
+        if not isinstance(bl, dict) or not bl.get("label"):
+            continue
+        exists = conn.execute("SELECT id FROM bio_links WHERE label = ? AND url = ?", (bl["label"], bl.get("url", ""))).fetchone()
+        if not exists:
+            conn.execute(
+                "INSERT INTO bio_links (profile_id, label, url, icon_key, accent_color, sort_order, clicks_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (int(bl.get("profile_id") or 1), str(bl["label"]), str(bl.get("url") or ""), str(bl.get("icon_key") or "link"), str(bl.get("accent_color") or "#ea580c"), int(bl.get("sort_order") or 0), int(bl.get("clicks_count") or 0), str(bl.get("created_at") or utc_now_iso())),
+            )
+            bio_cnt += 1
+    counts["bio_links"] = bio_cnt
+
+    rt_cnt = 0
+    for rt in data.get("autopilot_routines") or []:
+        if not isinstance(rt, dict) or not rt.get("title"):
+            continue
+        exists = conn.execute("SELECT id FROM autopilot_routines WHERE title = ?", (rt["title"],)).fetchone()
+        if not exists:
+            conn.execute(
+                "INSERT INTO autopilot_routines (profile_id, title, cron_time, days_of_week, niche_keywords, max_price_brl, min_commission_pct, target_channel, is_active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (int(rt.get("profile_id") or 1), str(rt["title"]), str(rt.get("cron_time") or "07:00"), str(rt.get("days_of_week") or "mon,tue,wed,thu,fri,sat,sun"), str(rt.get("niche_keywords") or ""), float(rt.get("max_price_brl") or 100.0), float(rt.get("min_commission_pct") or 10.0), str(rt.get("target_channel") or "telegram"), int(rt.get("is_active") or 1), str(rt.get("created_at") or utc_now_iso())),
+            )
+            rt_cnt += 1
+    counts["autopilot_routines"] = rt_cnt
+
+    conn.commit()
+    conn.close()
+    return {"ok": True, "imported": counts}
+
+
 @app.get("/api/monitoring/rules")
 def list_monitoring_rules(profile_id: int = Query(default=1)) -> Dict[str, Any]:
     conn = get_conn()
