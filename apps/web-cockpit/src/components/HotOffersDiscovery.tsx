@@ -5,7 +5,6 @@ import {
   Car,
   Copy,
   ExternalLink,
-  Flame,
   Hammer,
   Headphones,
   Home,
@@ -28,7 +27,7 @@ import {
 } from "../lib/sanitization";
 import type { ProductItem } from "../types/domain";
 import { DotMatrixLoader } from "./DotMatrixLoader";
-import { SectionCard } from "./ui/UiPrimitives";
+import { PaginationBar, SectionCard } from "./ui/UiPrimitives";
 
 interface ShopeeDiscoverOffer {
   title: string;
@@ -173,6 +172,8 @@ export function HotOffersDiscovery({
   const [loading, setLoading] = useState<boolean>(true);
   const [savingTitle, setSavingTitle] = useState<string | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+  const [page, setPage] = useState<number>(1);
+  const pageSize = 8;
 
   const loadOffers = useCallback(
     async (keyword: string, categoryLabel: string | null = null) => {
@@ -180,6 +181,7 @@ export function HotOffersDiscovery({
       const cleanKw = sanitizarTextoLivre(keyword, 80) || DEFAULT_KEYWORD;
       setActiveKeyword(cleanKw);
       setActiveCategoryLabel(categoryLabel);
+      setPage(1);
       try {
         const res = await apiFetch<ShopeeDiscoverResponse>(
           `/api/products/shopee-discover?keyword=${encodeURIComponent(cleanKw)}`
@@ -244,6 +246,11 @@ export function HotOffersDiscovery({
     return list;
   }, [combinedOffers, sortMode]);
 
+  const paginatedOffers = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return displayedOffers.slice(start, start + pageSize);
+  }, [displayedOffers, page]);
+
   async function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
     const q = sanitizarTextoLivre(searchInput, 80);
@@ -305,13 +312,8 @@ export function HotOffersDiscovery({
     <div className="space-y-6">
       {/* 1. HERO DE DESCOBERTA */}
       <SectionCard className="text-center py-7 px-4 sm:px-8 space-y-4">
-        <div className="inline-flex items-center gap-2 rounded-full bg-orange-500/10 border border-orange-500/25 px-3 py-1 text-[11px] font-semibold text-commerce-orange">
-          <Flame className="w-3.5 h-3.5" />
-          Radar Visual de Ofertas em Alta
-        </div>
-
         <div className="space-y-1.5 max-w-2xl mx-auto">
-          <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+          <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-white">
             Está sem ideias para divulgar?
           </h2>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
@@ -514,8 +516,9 @@ export function HotOffersDiscovery({
           </button>
         </SectionCard>
       ) : (
+        <div className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {displayedOffers.map((offer, idx) => {
+          {paginatedOffers.map((offer, idx) => {
             const safeOpenUrl = urlSegura(offer.affiliate_url || offer.original_url);
             const safeImgUrl = urlSegura(offer.image_url);
             const isBroken = Boolean(brokenImages[offer.title + idx]);
@@ -626,6 +629,14 @@ export function HotOffersDiscovery({
               </div>
             );
           })}
+        </div>
+        <PaginationBar
+          page={page}
+          pageSize={pageSize}
+          totalItems={displayedOffers.length}
+          onPageChange={setPage}
+          itemLabel="ofertas"
+        />
         </div>
       )}
     </div>

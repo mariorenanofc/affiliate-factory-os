@@ -13,6 +13,7 @@ import {
 import type { CreativeJob } from "../types/domain";
 import { mediaUrl } from "../lib/api";
 import { formatarNumeroPTBR, sanitizarTextoLivre } from "../lib/sanitization";
+import { PaginationBar } from "./ui/UiPrimitives";
 
 interface StudioGalleryProps {
   creatives: CreativeJob[];
@@ -35,6 +36,8 @@ export function StudioGallery({
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL");
   const [platformFilter, setPlatformFilter] = useState<PlatformFilter>("ALL");
+  const [page, setPage] = useState<number>(1);
+  const pageSize = 8;
 
   const filteredCreatives = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -224,8 +227,9 @@ export function StudioGallery({
           )}
         </div>
       ) : (
+        <div className="space-y-4">
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-          {filteredCreatives.map((job) => (
+          {filteredCreatives.slice((page - 1) * pageSize, page * pageSize).map((job) => (
             <div
               key={job.id}
               onClick={() => onSelectCreative(job)}
@@ -299,6 +303,14 @@ export function StudioGallery({
               </button>
             </div>
           ))}
+        </div>
+        <PaginationBar
+          page={page}
+          pageSize={pageSize}
+          totalItems={filteredCreatives.length}
+          onPageChange={setPage}
+          itemLabel="vídeos"
+        />
         </div>
       )}
     </div>

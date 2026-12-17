@@ -5,11 +5,35 @@
 :root {
   --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   --ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+  --surface-page: #f5f7fa;
+  --surface-card: #ffffff;
+  --surface-raised: #eceff4;
+  --hairline: rgba(17, 24, 39, 0.08);
+  --text-primary: #111827;
+  --text-secondary: #4b5565;
+  --text-muted: #6b7487;
+  --accent-primary: #ea580c;
 }
 
+.dark {
+  --surface-page: #0b0d14;
+  --surface-card: #11141c;
+  --surface-raised: #1a1e28;
+  --hairline: rgba(238, 240, 245, 0.08);
+  --text-primary: #eef0f5;
+  --text-secondary: #a3a9b8;
+  --text-muted: #7a8296;
+}
+
+html,
 body {
   font-family: var(--font-jakarta), system-ui, -apple-system, sans-serif;
-  overflow-x: hidden;
+  overflow-x: clip;
+}
+
+*:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
 }
 
 .tabular-nums {
@@ -116,9 +140,7 @@ body {
 }
 
 .goal-progress-sheen {
-  background: linear-gradient(90deg, #ea580c 0%, #f97316 45%, #10b981 100%);
-  background-size: 200% 100%;
-  animation: progressSheen 3.5s linear infinite;
+  background: var(--accent-primary);
 }
 
 /* Acessibilidade Mandatória: Respeito Estrito a prefers-reduced-motion */
