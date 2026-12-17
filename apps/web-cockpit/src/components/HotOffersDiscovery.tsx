@@ -70,6 +70,8 @@ interface CategoryTile {
   icon: React.ComponentType<{ className?: string }>;
 }
 
+const DEFAULT_KEYWORD = "organizador";
+
 const QUICK_SUGGESTIONS: string[] = [
   "Organizador",
   "Air Fryer",
@@ -83,57 +85,57 @@ const VISUAL_CATEGORIES: CategoryTile[] = [
   {
     id: "casa",
     label: "Casa & Cozinha",
-    keyword: "organizador cozinha",
-    circleClass: "bg-cyan-500/15 text-cyan-500 border-cyan-500/30",
+    keyword: "organizador",
+    circleClass: "bg-cyan-500/15 text-cyan-400 border-cyan-500/30",
     icon: Home,
   },
   {
     id: "limpeza",
     label: "Limpeza",
-    keyword: "mop limpeza casa",
-    circleClass: "bg-emerald-500/15 text-emerald-500 border-emerald-500/30",
+    keyword: "mop",
+    circleClass: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
     icon: SprayCan,
   },
   {
     id: "beleza",
     label: "Beleza",
-    keyword: "skincare perfume",
-    circleClass: "bg-pink-500/15 text-pink-500 border-pink-500/30",
+    keyword: "perfume",
+    circleClass: "bg-pink-500/15 text-pink-400 border-pink-500/30",
     icon: Sparkles,
   },
   {
     id: "ferramentas",
     label: "Ferramentas",
-    keyword: "parafusadeira ferramenta",
-    circleClass: "bg-amber-500/15 text-amber-500 border-amber-500/30",
+    keyword: "parafusadeira",
+    circleClass: "bg-amber-500/15 text-amber-400 border-amber-500/30",
     icon: Hammer,
   },
   {
     id: "eletronicos",
     label: "Eletrônicos",
-    keyword: "fone bluetooth smart",
-    circleClass: "bg-indigo-500/15 text-indigo-500 border-indigo-500/30",
+    keyword: "fone",
+    circleClass: "bg-indigo-500/15 text-indigo-400 border-indigo-500/30",
     icon: Headphones,
   },
   {
     id: "automotivo",
     label: "Automotivo",
-    keyword: "aspirador carro automotivo",
-    circleClass: "bg-sky-500/15 text-sky-500 border-sky-500/30",
+    keyword: "automotivo",
+    circleClass: "bg-sky-500/15 text-sky-400 border-sky-500/30",
     icon: Car,
   },
   {
     id: "pet",
     label: "Pet",
-    keyword: "pet cachorro gato",
-    circleClass: "bg-orange-500/15 text-orange-500 border-orange-500/30",
+    keyword: "pet",
+    circleClass: "bg-orange-500/15 text-orange-400 border-orange-500/30",
     icon: PawPrint,
   },
   {
     id: "moda",
     label: "Moda",
-    keyword: "bolsa tenis moda",
-    circleClass: "bg-violet-500/15 text-violet-500 border-violet-500/30",
+    keyword: "bolsa",
+    circleClass: "bg-violet-500/15 text-violet-400 border-violet-500/30",
     icon: Shirt,
   },
 ];
@@ -147,9 +149,9 @@ function storeLabel(platform: string): string {
 function storeBadgeClass(platform: string): string {
   const norm = platform.toLowerCase();
   if (norm.includes("mercado") || norm === "meli") {
-    return "bg-amber-400/90 text-slate-950 border-amber-500/40";
+    return "bg-amber-400 text-slate-950 border-amber-500/40";
   }
-  return "bg-orange-500/90 text-white border-orange-600/40";
+  return "bg-commerce-orange text-white border-orange-600/40";
 }
 
 export function HotOffersDiscovery({
@@ -160,7 +162,7 @@ export function HotOffersDiscovery({
   onSavedProduct,
 }: HotOffersDiscoveryProps) {
   const [searchInput, setSearchInput] = useState("");
-  const [activeKeyword, setActiveKeyword] = useState("achadinhos");
+  const [activeKeyword, setActiveKeyword] = useState(DEFAULT_KEYWORD);
   const [activeCategoryLabel, setActiveCategoryLabel] = useState<string | null>(null);
   const [storeFilter, setStoreFilter] = useState<StoreFilter>("todas");
   const [sortMode, setSortMode] = useState<SortMode>("relevancia");
@@ -175,10 +177,10 @@ export function HotOffersDiscovery({
   const loadOffers = useCallback(
     async (keyword: string, categoryLabel: string | null = null) => {
       setLoading(true);
-      setActiveKeyword(keyword);
+      const cleanKw = sanitizarTextoLivre(keyword, 80) || DEFAULT_KEYWORD;
+      setActiveKeyword(cleanKw);
       setActiveCategoryLabel(categoryLabel);
       try {
-        const cleanKw = sanitizarTextoLivre(keyword, 80) || "achadinhos";
         const res = await apiFetch<ShopeeDiscoverResponse>(
           `/api/products/shopee-discover?keyword=${encodeURIComponent(cleanKw)}`
         );
@@ -196,10 +198,9 @@ export function HotOffersDiscovery({
   );
 
   useEffect(() => {
-    void loadOffers("achadinhos", null);
+    void loadOffers(DEFAULT_KEYWORD, null);
   }, [loadOffers]);
 
-  // Combina ofertas ao vivo da API com produtos já salvos de outras lojas (ex: Mercado Livre)
   const combinedOffers = useMemo<ShopeeDiscoverOffer[]>(() => {
     const savedAsOffers: ShopeeDiscoverOffer[] = savedProducts
       .filter((p) => p.compliance_status !== "blocked")
@@ -225,7 +226,6 @@ export function HotOffersDiscovery({
       return offers.filter((o) => !o.platform.toLowerCase().includes("mercado"));
     }
 
-    // Em "todas", mostra as ofertas da descoberta ao vivo + eventuais itens do Mercado Livre do CRM
     const meliExtras = savedAsOffers.filter((o) =>
       o.platform.toLowerCase().includes("mercado")
     );
@@ -247,14 +247,14 @@ export function HotOffersDiscovery({
   async function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
     const q = sanitizarTextoLivre(searchInput, 80);
-    await loadOffers(q || "achadinhos", null);
+    await loadOffers(q || DEFAULT_KEYWORD, null);
   }
 
   function handleResetFilters() {
     setSearchInput("");
     setStoreFilter("todas");
     setSortMode("relevancia");
-    void loadOffers("achadinhos", null);
+    void loadOffers(DEFAULT_KEYWORD, null);
   }
 
   async function handleSaveAndStory(offer: ShopeeDiscoverOffer) {
@@ -305,18 +305,18 @@ export function HotOffersDiscovery({
     <div className="space-y-6">
       {/* 1. HERO DE DESCOBERTA */}
       <SectionCard className="text-center py-7 px-4 sm:px-8 space-y-4">
-        <div className="inline-flex items-center gap-2 rounded-full bg-orange-500/10 border border-orange-500/25 px-3 py-1 text-[11px] font-semibold text-orange-500">
+        <div className="inline-flex items-center gap-2 rounded-full bg-orange-500/10 border border-orange-500/25 px-3 py-1 text-[11px] font-semibold text-commerce-orange">
           <Flame className="w-3.5 h-3.5" />
           Radar Visual de Ofertas em Alta
         </div>
 
         <div className="space-y-1.5 max-w-2xl mx-auto">
-          <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
+          <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
             Está sem ideias para divulgar?
           </h2>
-          <p className="text-xs sm:text-sm text-muted">
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
             Encontre produtos campeões da{" "}
-            <span className="font-semibold text-orange-500">Shopee</span> e do{" "}
+            <span className="font-semibold text-commerce-orange">Shopee</span> e do{" "}
             <span className="font-semibold text-amber-500">Mercado Livre</span>{" "}
             prontos para gerar Story, copiar oferta ou salvar no CRM.
           </p>
@@ -327,56 +327,61 @@ export function HotOffersDiscovery({
           className="max-w-xl mx-auto flex items-center gap-2"
         >
           <div className="relative flex-1">
-            <Search className="w-4 h-4 text-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder="Ex: air fryer, organizador, fone bluetooth..."
-              className="w-full rounded-full border border-border-subtle bg-background pl-10 pr-4 py-2.5 text-sm text-foreground placeholder:text-muted focus:border-brand focus:outline-none"
+              className="w-full rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-10 pr-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-commerce-orange focus:outline-none"
             />
           </div>
           <button
             type="submit"
             disabled={loading}
-            className="rounded-full bg-brand px-5 py-2.5 text-xs font-semibold text-white hover:bg-brand-hover transition-colors disabled:opacity-50"
+            className="press-feedback rounded-full bg-commerce-orange px-5 py-2.5 text-xs font-bold text-white hover:bg-orange-600 transition-colors disabled:opacity-50 shadow-sm"
           >
             Buscar
           </button>
         </form>
 
         <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
-          <span className="text-[11px] text-muted mr-1">Sugestões:</span>
-          {QUICK_SUGGESTIONS.map((chip) => (
-            <button
-              key={chip}
-              type="button"
-              onClick={() => {
-                setSearchInput(chip);
-                void loadOffers(chip, null);
-              }}
-              className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                activeKeyword.toLowerCase() === chip.toLowerCase()
-                  ? "border-brand bg-brand/15 text-brand"
-                  : "border-border-subtle bg-background/60 text-muted hover:text-foreground hover:border-brand/40"
-              }`}
-            >
-              {chip}
-            </button>
-          ))}
+          <span className="text-[11px] text-slate-500 dark:text-slate-400 mr-1">
+            Sugestões:
+          </span>
+          {QUICK_SUGGESTIONS.map((chip) => {
+            const isSelected = activeKeyword.toLowerCase() === chip.toLowerCase();
+            return (
+              <button
+                key={chip}
+                type="button"
+                onClick={() => {
+                  setSearchInput(chip);
+                  void loadOffers(chip, null);
+                }}
+                className={`rounded-full border px-3 py-1 text-[11px] font-medium transition-colors ${
+                  isSelected
+                    ? "border-commerce-orange bg-commerce-orange/15 text-commerce-orange"
+                    : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-commerce-orange/50 hover:text-slate-900 dark:hover:text-white"
+                }`}
+              >
+                {chip}
+              </button>
+            );
+          })}
         </div>
       </SectionCard>
 
       {/* 2. CATEGORIAS VISUAIS EM ALTA */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-foreground">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
             Categorias em alta
           </h3>
           <button
             type="button"
             onClick={() => void loadOffers(activeKeyword, activeCategoryLabel)}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-brand hover:underline"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-commerce-orange hover:underline"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             Atualizar vitrine
@@ -397,8 +402,8 @@ export function HotOffersDiscovery({
                 }}
                 className={`group flex flex-col items-center gap-2 rounded-2xl border p-3 transition-all ${
                   selected
-                    ? "border-brand bg-brand/10 shadow-sm"
-                    : "border-border-subtle bg-surface hover:border-brand/40 hover:-translate-y-0.5"
+                    ? "border-commerce-orange bg-commerce-orange/10 shadow-sm"
+                    : "border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 hover:border-commerce-orange/50 hover:-translate-y-0.5"
                 }`}
               >
                 <div
@@ -406,7 +411,7 @@ export function HotOffersDiscovery({
                 >
                   <Icon className="w-5 h-5" />
                 </div>
-                <span className="text-[11px] font-medium text-foreground text-center leading-tight">
+                <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-200 text-center leading-tight">
                   {cat.label}
                 </span>
               </button>
@@ -416,9 +421,11 @@ export function HotOffersDiscovery({
       </div>
 
       {/* 3. LOJAS COM OFERTAS & BARRA DE FILTROS */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border-subtle bg-surface px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 px-4 py-3">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold text-muted mr-1">Lojas:</span>
+          <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 mr-1">
+            Lojas:
+          </span>
           {(
             [
               { id: "todas", label: "Todas as lojas" },
@@ -430,24 +437,24 @@ export function HotOffersDiscovery({
               key={pill.id}
               type="button"
               onClick={() => setStoreFilter(pill.id)}
-              className={`rounded-full px-3 py-1 text-xs font-medium transition-colors border ${
+              className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors border ${
                 storeFilter === pill.id
-                  ? "bg-brand text-white border-brand"
-                  : "bg-background text-muted border-border-subtle hover:text-foreground"
+                  ? "bg-commerce-orange text-white border-commerce-orange shadow-sm"
+                  : "bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-commerce-orange/40 hover:text-slate-900 dark:hover:text-white"
               }`}
             >
               {pill.label}
             </button>
           ))}
 
-          {(activeCategoryLabel || (activeKeyword && activeKeyword !== "achadinhos")) && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-brand/10 border border-brand/30 px-2.5 py-1 text-[11px] font-medium text-brand">
+          {(activeCategoryLabel || (activeKeyword && activeKeyword !== DEFAULT_KEYWORD)) && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-commerce-orange/15 border border-commerce-orange/30 px-2.5 py-1 text-[11px] font-semibold text-commerce-orange">
               {activeCategoryLabel || activeKeyword}
               <button
                 type="button"
                 onClick={handleResetFilters}
                 aria-label="Limpar filtro"
-                className="hover:text-foreground"
+                className="hover:opacity-75"
               >
                 <X className="w-3 h-3" />
               </button>
@@ -456,20 +463,23 @@ export function HotOffersDiscovery({
         </div>
 
         <div className="flex items-center gap-2">
-          <label htmlFor="hot-offers-sort" className="text-xs text-muted">
+          <label
+            htmlFor="hot-offers-sort"
+            className="text-xs text-slate-500 dark:text-slate-400"
+          >
             Ordenar:
           </label>
           <select
             id="hot-offers-sort"
             value={sortMode}
             onChange={(e) => setSortMode(e.target.value as SortMode)}
-            className="rounded-lg border border-border-subtle bg-background px-2.5 py-1.5 text-xs text-foreground"
+            className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-white focus:border-commerce-orange focus:outline-none"
           >
             <option value="relevancia">Maior pontuação</option>
             <option value="maior_comissao">Maior comissão (%)</option>
             <option value="menor_preco">Menor preço</option>
           </select>
-          <span className="text-[11px] text-muted ml-1">
+          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 ml-1">
             {displayedOffers.length} ofertas
           </span>
         </div>
@@ -483,24 +493,24 @@ export function HotOffersDiscovery({
 
       {/* 4. GRADE VISUAL DE PRODUTOS */}
       {loading ? (
-        <div className="flex flex-col items-center justify-center py-14 gap-3 rounded-2xl border border-border-subtle bg-surface">
+        <div className="flex flex-col items-center justify-center py-14 gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60">
           <DotMatrixLoader />
-          <p className="text-xs text-muted">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
             Garimpando ofertas em alta para &ldquo;{activeKeyword}&rdquo;...
           </p>
         </div>
       ) : displayedOffers.length === 0 ? (
         <SectionCard className="text-center py-12 space-y-3">
-          <ShoppingBag className="w-8 h-8 text-muted mx-auto opacity-60" />
-          <p className="text-sm font-medium text-foreground">
-            Nenhuma oferta encontrada para os filtros atuais.
+          <ShoppingBag className="w-8 h-8 text-slate-400 mx-auto opacity-60" />
+          <p className="text-sm font-medium text-slate-900 dark:text-white">
+            Nenhuma oferta encontrada para &ldquo;{activeKeyword}&rdquo;.
           </p>
           <button
             type="button"
             onClick={handleResetFilters}
-            className="rounded-lg bg-brand px-4 py-2 text-xs font-semibold text-white hover:bg-brand-hover"
+            className="press-feedback rounded-xl bg-commerce-orange px-4 py-2 text-xs font-bold text-white hover:bg-orange-600 transition-colors"
           >
-            Limpar filtros
+            Ver ofertas em alta
           </button>
         </SectionCard>
       ) : (
@@ -514,10 +524,10 @@ export function HotOffersDiscovery({
             return (
               <div
                 key={`${offer.title}-${idx}`}
-                className="group flex flex-col rounded-2xl border border-border-subtle bg-surface overflow-hidden transition-all hover:border-brand/50 hover:shadow-md"
+                className="group flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/80 overflow-hidden transition-all hover:border-commerce-orange/50 hover:shadow-md"
               >
                 {/* Imagem limpa com badge de loja */}
-                <div className="relative aspect-[4/3] w-full bg-white/95 overflow-hidden flex items-center justify-center p-2">
+                <div className="relative aspect-[4/3] w-full bg-white overflow-hidden flex items-center justify-center p-2">
                   {safeImgUrl && !isBroken ? (
                     <img
                       src={safeImgUrl}
@@ -539,14 +549,14 @@ export function HotOffersDiscovery({
                   )}
 
                   <span
-                    className={`absolute top-2.5 left-2.5 rounded-full border px-2 py-0.5 text-[10px] font-bold shadow-sm ${storeBadgeClass(
+                    className={`absolute top-2.5 left-2.5 rounded-full border px-2.5 py-0.5 text-[10px] font-bold shadow-sm ${storeBadgeClass(
                       offer.platform
                     )}`}
                   >
                     {storeLabel(offer.platform)}
                   </span>
 
-                  <span className="absolute bottom-2.5 left-2.5 rounded-full bg-emerald-600/95 px-2 py-0.5 text-[10px] font-bold text-white shadow-sm">
+                  <span className="absolute bottom-2.5 left-2.5 rounded-full bg-emerald-600/95 px-2.5 py-0.5 text-[10px] font-bold text-white shadow-sm">
                     {offer.commission_rate.toFixed(0)}% com.
                   </span>
                 </div>
@@ -556,16 +566,16 @@ export function HotOffersDiscovery({
                   <div className="space-y-1.5">
                     <h4
                       title={offer.title}
-                      className="text-xs font-semibold text-foreground line-clamp-2 leading-snug min-h-[2.25rem]"
+                      className="text-xs font-semibold text-slate-900 dark:text-white line-clamp-2 leading-snug min-h-[2.25rem]"
                     >
                       {offer.title}
                     </h4>
 
                     <div className="flex items-baseline justify-between gap-2">
-                      <span className="text-base font-bold text-foreground">
+                      <span className="text-base font-bold text-slate-900 dark:text-white">
                         {formatarMoedaBRL(offer.price)}
                       </span>
-                      <span className="text-[11px] font-medium text-emerald-500">
+                      <span className="text-[11px] font-semibold text-emerald-500">
                         +{formatarMoedaBRL(offer.estimated_commission)}/venda
                       </span>
                     </div>
@@ -578,7 +588,7 @@ export function HotOffersDiscovery({
                         href={safeOpenUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center justify-center gap-1 rounded-lg bg-brand px-2.5 py-2 text-[11px] font-semibold text-white hover:bg-brand-hover transition-colors"
+                        className="inline-flex items-center justify-center gap-1 rounded-xl bg-commerce-orange px-2.5 py-2 text-[11px] font-bold text-white hover:bg-orange-600 transition-colors"
                       >
                         <ExternalLink className="w-3 h-3" />
                         Abrir na loja
@@ -587,7 +597,7 @@ export function HotOffersDiscovery({
                       <button
                         type="button"
                         disabled
-                        className="inline-flex items-center justify-center gap-1 rounded-lg bg-background px-2.5 py-2 text-[11px] text-muted opacity-50"
+                        className="inline-flex items-center justify-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 px-2.5 py-2 text-[11px] text-slate-400 opacity-50"
                       >
                         Sem link
                       </button>
@@ -596,7 +606,7 @@ export function HotOffersDiscovery({
                     <button
                       type="button"
                       onClick={() => handleCopyOffer(offer)}
-                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-border-subtle bg-background px-2.5 py-2 text-[11px] font-medium text-foreground hover:border-brand/50 transition-colors"
+                      className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-2 text-[11px] font-semibold text-slate-800 dark:text-slate-200 hover:border-commerce-orange/50 transition-colors"
                     >
                       <Copy className="w-3 h-3" />
                       Copiar
@@ -606,7 +616,7 @@ export function HotOffersDiscovery({
                       type="button"
                       disabled={isSaving}
                       onClick={() => void handleSaveAndStory(offer)}
-                      className="col-span-2 inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-[11px] font-semibold text-emerald-500 hover:bg-emerald-500/20 transition-colors disabled:opacity-50"
+                      className="col-span-2 inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-2 text-[11px] font-bold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 transition-colors disabled:opacity-50"
                     >
                       <Wand2 className="w-3.5 h-3.5" />
                       {isSaving ? "Salvando..." : "Salvar & Gerar Story"}
