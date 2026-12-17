@@ -27,6 +27,7 @@ import type {
   CreativeJob,
   ProductItem,
 } from "../types/domain";
+import { PaginationBar } from "./ui/UiPrimitives";
 
 interface MonitoringDashboardProps {
   creatives: CreativeJob[];
@@ -90,6 +91,8 @@ export function MonitoringDashboard({
   onNotify,
 }: MonitoringDashboardProps) {
   const [filter, setFilter] = useState<FilterMode>("all");
+  const [tablePage, setTablePage] = useState<number>(1);
+  const tablePageSize = 8;
   const [editingId, setEditingId] = useState<number | null>(null);
   const [viewsDraft, setViewsDraft] = useState<number>(0);
   const [salesDraft, setSalesDraft] = useState<number>(0);
@@ -551,7 +554,7 @@ export function MonitoringDashboard({
                           {chartMode === "delta" ? `+${val}` : val}
                         </span>
                         <div
-                          className={`w-full rounded-t-lg transition-all ${
+                          className={`w-full rounded-t-lg transition-colors ${
                             chartMode === "delta"
                               ? "bg-emerald-500 group-hover:bg-emerald-400"
                               : "bg-commerce-orange group-hover:bg-orange-400"
@@ -578,7 +581,7 @@ export function MonitoringDashboard({
       <section className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-5 space-y-4">
         <form
           onSubmit={(e) => void handleRegisterExternal(e)}
-          className="rounded-xl border border-dashed border-orange-300 dark:border-orange-900/60 bg-orange-50/40 dark:bg-orange-950/10 p-3.5 flex flex-col lg:flex-row lg:items-end gap-3"
+          className="rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/70 dark:bg-[#1a1e28]/60 p-3.5 flex flex-col lg:flex-row lg:items-end gap-3"
         >
           <div className="flex-1 min-w-0 space-y-1">
             <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
@@ -641,7 +644,10 @@ export function MonitoringDashboard({
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setFilter(tab.id)}
+                onClick={() => {
+                  setFilter(tab.id);
+                  setTablePage(1);
+                }}
                 className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
                   filter === tab.id
                     ? "bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white"
@@ -667,7 +673,9 @@ export function MonitoringDashboard({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
-              {filteredCreatives.map((job) => {
+              {filteredCreatives
+                .slice((tablePage - 1) * tablePageSize, tablePage * tablePageSize)
+                .map((job) => {
                 const prod = productById.get(job.product_id);
                 const hasRealPhoto = Boolean(prod?.image_url);
                 const isEditing = editingId === job.id;
@@ -829,6 +837,13 @@ export function MonitoringDashboard({
             </tbody>
           </table>
         </div>
+        <PaginationBar
+          page={tablePage}
+          pageSize={tablePageSize}
+          totalItems={filteredCreatives.length}
+          onPageChange={setTablePage}
+          itemLabel="vídeos"
+        />
       </section>
     </div>
   );

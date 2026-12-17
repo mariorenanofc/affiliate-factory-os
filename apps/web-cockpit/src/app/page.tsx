@@ -55,6 +55,7 @@ import {
   urlSegura,
 } from "../lib/sanitization";
 import { DotMatrixLoader, Skeleton } from "../components/DotMatrixLoader";
+import { PaginationBar } from "../components/ui/UiPrimitives";
 import {
   CopilotDrawer,
   type CopilotPreferences,
@@ -3038,35 +3039,15 @@ export default function AffiliateGuidedCockpit() {
                       ).length;
                     const totalPages = Math.max(1, Math.ceil(filteredCount / PRODUCTS_PER_PAGE));
                     const safePage = Math.min(productPage, totalPages);
-                    const startIdx = filteredCount === 0 ? 0 : (safePage - 1) * PRODUCTS_PER_PAGE + 1;
-                    const endIdx = Math.min(filteredCount, safePage * PRODUCTS_PER_PAGE);
                     return (
-                      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
-                        <span>
-                          Mostrando <strong className="text-slate-900 dark:text-white">{startIdx}–{endIdx}</strong> de{" "}
-                          <strong className="text-slate-900 dark:text-white">{filteredCount}</strong> produtos
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={safePage <= 1}
-                            onClick={() => setProductPage((p) => Math.max(1, p - 1))}
-                            className="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 font-bold disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
-                          >
-                            Anterior
-                          </button>
-                          <span className="font-mono font-bold">
-                            {safePage} / {totalPages}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={safePage >= totalPages}
-                            onClick={() => setProductPage((p) => Math.min(totalPages, p + 1))}
-                            className="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 font-bold disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800"
-                          >
-                            Próxima
-                          </button>
-                        </div>
+                      <div className="p-3 border-t border-slate-100 dark:border-white/[0.06]">
+                        <PaginationBar
+                          page={safePage}
+                          pageSize={PRODUCTS_PER_PAGE}
+                          totalItems={filteredCount}
+                          onPageChange={setProductPage}
+                          itemLabel="produtos"
+                        />
                       </div>
                     );
                   })()}
