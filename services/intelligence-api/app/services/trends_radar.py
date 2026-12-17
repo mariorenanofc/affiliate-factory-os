@@ -399,6 +399,50 @@ def build_tracked_affiliate_link(
     return urlunparse(parsed._replace(query=new_query))
 
 
+async def generate_shopee_short_link(
+    app_id: str,
+    app_secret: str,
+    origin_url: str,
+    sub_id: str = "affiliatefactory",
+) -> str:
+    """Converte uma URL da Shopee em link curto oficial de afiliado via GraphQL generateShortLink."""
+    if not app_id or not app_secret or not origin_url:
+        return ""
+    endpoint = "https://open-api.affiliate.shopee.com.br/graphql"
+    clean_origin = origin_url.split("?")[0] if "shopee.com.br/" in origin_url else origin_url
+    safe_sub_id = re.sub(r"[^a-zA-Z0-9]", "", sub_id or "") or "affiliatefactory"
+    mutation = f"""
+    mutation {{
+      generateShortLink(input: {{
+        originUrl: {json.dumps(clean_origin)},
+        subIds: [{json.dumps(safe_sub_id)}]
+      }}) {{
+        shortLink
+      }}
+    }}
+    """
+    payload_str = json.dumps({"query": mutation}, separators=(",", ":"))
+    ts = int(time.time())
+    sig = hashlib.sha256(f"{app_id}{ts}{payload_str}{app_secret}".encode("utf-8")).hexdigest()
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"SHA256 Credential={app_id}, Timestamp={ts}, Signature={sig}",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.post(endpoint, content=payload_str.encode("utf-8"), headers=headers)
+            if resp.status_code == 200:
+                data = resp.json()
+                short_link = str(
+                    ((data.get("data") or {}).get("generateShortLink") or {}).get("shortLink") or ""
+                ).strip()
+                if short_link.startswith("http"):
+                    return short_link
+    except Exception:
+        pass
+    return ""
+
+
 async def inspect_product_url(
     url: str,
     commission_rate: float = 15.0,
@@ -497,6 +541,7 @@ async def inspect_product_url(
               commissionRate
               sales
               imageUrl
+              offerLink
             }}
           }}
         }}
@@ -612,11 +657,23 @@ async def inspect_product_url(
         has_ranking_video=False,
     )
 
+    affiliate_url = clean_url
+    if platform == "shopee" and app_id and app_secret:
+        is_already_short = any(d in clean_url.lower() for d in ("s.shopee.", "shp.ee"))
+        if not is_already_short:
+            generated_short = await generate_shopee_short_link(
+                app_id=app_id,
+                app_secret=app_secret,
+                origin_url=resolved_url or clean_url,
+            )
+            if generated_short:
+                affiliate_url = generated_short
+
     return {
         "title": title,
         "platform": platform,
         "original_url": resolved_url,
-        "affiliate_url": clean_url,
+        "affiliate_url": affiliate_url,
         "price": round(price, 2),
         "price_found": price_found,
         "commission_rate": commission_rate,
