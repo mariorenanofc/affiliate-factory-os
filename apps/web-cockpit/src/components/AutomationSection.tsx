@@ -29,7 +29,7 @@ import {
 } from "../lib/sanitization";
 import { DotMatrixLoader } from "./DotMatrixLoader";
 import { ConnectAiMcpCard } from "./ConnectAiMcpCard";
-import { ActionTooltip, SectionCard } from "./ui/UiPrimitives";
+import { ActionTooltip, PaginationBar, SectionCard } from "./ui/UiPrimitives";
 
 interface AutomationSectionProps {
   products: ProductItem[];
@@ -85,6 +85,8 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
   const [mirrorAutoSend, setMirrorAutoSend] = useState<boolean>(false);
   const [mcpTokenPreview, setMcpTokenPreview] = useState<string>("");
   const [freshMcpToken, setFreshMcpToken] = useState<string>("");
+  const [historyPage, setHistoryPage] = useState<number>(1);
+  const historyPageSize = 6;
 
   const loadAll = async () => {
     setLoading(true);
@@ -542,29 +544,32 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
               )}
             </div>
 
-            <div className="space-y-2 pt-3 border-t border-slate-200 dark:border-slate-800">
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
-                JÁ ENVIADOS (últimas 48h)
+            <div className="space-y-2 pt-3 border-t border-slate-200/80 dark:border-white/[0.08]">
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Enviados nas últimas 48h
               </div>
               {sentHistory.filter(filterFn).length === 0 ? (
                 <p className="text-xs text-slate-500 py-2">
                   Nenhum disparo registrado nas últimas 48 horas.
                 </p>
               ) : (
-                sentHistory.filter(filterFn).map((d) => (
+                <>
+                {sentHistory
+                  .filter(filterFn)
+                  .slice((historyPage - 1) * historyPageSize, historyPage * historyPageSize)
+                  .map((d) => (
                   <div
                     key={d.id}
-                    className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/30 flex items-center justify-between gap-3 text-xs"
+                    className="p-3 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#11141c] flex items-center justify-between gap-3 text-xs"
                   >
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-[10px] font-bold">
+                      <div className="flex items-center gap-1.5 text-[10px] font-semibold">
                         <CheckCircle2
                           className={`w-3.5 h-3.5 ${
                             d.status === "sent" ? "text-emerald-600" : "text-rose-600"
                           }`}
                         />
                         <span>{d.status === "sent" ? "Enviado" : "Falhou"}</span>
-                        <span className="text-slate-400">•</span>
                         <span className="text-slate-500">
                           {formatarDataPTBR(d.sent_at || d.created_at)}
                         </span>
@@ -584,7 +589,15 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                ))
+                ))}
+                <PaginationBar
+                  page={historyPage}
+                  pageSize={historyPageSize}
+                  totalItems={sentHistory.filter(filterFn).length}
+                  onPageChange={setHistoryPage}
+                  itemLabel="envios"
+                />
+                </>
               )}
             </div>
           </SectionCard>

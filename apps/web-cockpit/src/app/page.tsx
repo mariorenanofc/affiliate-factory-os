@@ -1936,7 +1936,7 @@ export default function AffiliateGuidedCockpit() {
                 </section>
 
                 {/* Navegação Limpa por Sub-abas em Radar & Ideias */}
-                <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-2 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#11141c] border border-slate-200/80 dark:border-white/[0.08] rounded-2xl p-2 shadow-sm">
                   <div className="flex flex-wrap items-center gap-1.5">
                     {(
                       [
@@ -1972,7 +1972,7 @@ export default function AffiliateGuidedCockpit() {
                 {ideasSubTab === "seasonal" && (
                   <>
                 {/* Barra Resumo do Conselheiro (Gaveta lateral para manter tela limpa) */}
-                <section className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl px-5 py-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <section className="bg-white dark:bg-[#11141c] border border-slate-200/80 dark:border-white/[0.08] rounded-2xl px-5 py-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="min-w-0">
                     <h2 className="text-base font-extrabold text-slate-900 dark:text-white tracking-tight">
                       Conselheiro Estratégico &amp; Radar Sazonal
@@ -2139,7 +2139,7 @@ export default function AffiliateGuidedCockpit() {
                   <>
                 {/* Vitrine Pronta de Produtos Virais da Gringa + Buscas Reais no Brasil */}
                 <section className="grid lg:grid-cols-3 gap-5">
-                  <div className="lg:col-span-2 bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
+                  <div className="lg:col-span-2 bg-white dark:bg-[#11141c] border border-slate-200/80 dark:border-white/[0.08] rounded-2xl p-6">
                     <h3 className="text-base font-bold text-slate-900 dark:text-white">
                       Produtos campeões lá fora prontos para anunciar no Brasil
                     </h3>
@@ -2187,7 +2187,7 @@ export default function AffiliateGuidedCockpit() {
                     </div>
                   </div>
 
-                  <div className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
+                  <div className="bg-white dark:bg-[#11141c] border border-slate-200/80 dark:border-white/[0.08] rounded-2xl p-6">
                     <h3 className="text-base font-bold text-slate-900 dark:text-white">
                       Termos em alta hoje no Brasil
                     </h3>
@@ -2220,7 +2220,7 @@ export default function AffiliateGuidedCockpit() {
                 </section>
 
                 {/* Buscas em Alta da Shopee com Filtro Automático de Segurança */}
-                <section className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+                <section className="bg-white dark:bg-[#11141c] border border-slate-200/80 dark:border-white/[0.08] rounded-2xl p-6 space-y-4">
                   <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                     <div>
                       <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
@@ -2324,7 +2324,7 @@ export default function AffiliateGuidedCockpit() {
 
                 {/* Calendário Semanal Estratégico (Datas Comemorativas + Antecipação) */}
                 {weeklyPlan && (
-                  <section className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+                  <section className="bg-white dark:bg-[#11141c] border border-slate-200/80 dark:border-white/[0.08] rounded-2xl p-6 space-y-4">
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                       <div>
                         <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
@@ -2412,7 +2412,7 @@ export default function AffiliateGuidedCockpit() {
             {station === "evaluate" && (
               <div className="space-y-5 animate-ease-out-enter">
                 {copilotPrefs && (
-                  <div className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-sm">
+                  <div className="bg-white dark:bg-[#11141c] border border-slate-200/80 dark:border-white/[0.08] rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-sm">
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
                       <span className="font-extrabold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
                         <Sparkles className="w-3.5 h-3.5 text-commerce-orange" />
@@ -2519,7 +2519,7 @@ export default function AffiliateGuidedCockpit() {
                               className="fixed inset-0 z-30"
                               onClick={() => setShowProductFilters(false)}
                             />
-                            <div className="absolute right-0 top-full mt-2 w-[360px] max-w-[90vw] z-40 bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-700 rounded-2xl p-4 shadow-2xl space-y-3.5">
+                            <div className="absolute right-0 top-full mt-2 w-[360px] max-w-[90vw] z-40 bg-white dark:bg-[#11141c] border border-slate-200 dark:border-slate-700 rounded-2xl p-4 shadow-2xl space-y-3.5">
                               <div className="flex items-center justify-between">
                                 <span className="text-xs font-extrabold text-slate-900 dark:text-white">
                                   Contas &amp; Padrão do Roteiro
@@ -2667,7 +2667,7 @@ export default function AffiliateGuidedCockpit() {
                       return (
                         <div
                           key={col.key}
-                          className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col gap-3 shadow-sm"
+                          className="bg-white dark:bg-[#11141c] border border-slate-200/80 dark:border-white/[0.08] rounded-2xl p-4 flex flex-col gap-3 shadow-sm"
                         >
                           <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
                             <h3 className="text-xs font-extrabold text-slate-900 dark:text-white">
@@ -2773,7 +2773,7 @@ export default function AffiliateGuidedCockpit() {
                   </section>
                 ) : (
                 /* Tabela CRM Densa de Produtos */
-                <section className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
+                <section className="bg-white dark:bg-[#11141c] border border-slate-200/80 dark:border-white/[0.08] rounded-2xl shadow-sm overflow-hidden">
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                       <thead>
@@ -3148,7 +3148,7 @@ export default function AffiliateGuidedCockpit() {
             {station === "rules" && (
               <div className="space-y-6 animate-ease-out-enter">
                 {/* Sub-abas Limpas em Regras & Cofre */}
-                <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-2 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#11141c] border border-slate-200/80 dark:border-white/[0.08] rounded-2xl p-2 shadow-sm">
                   <div className="flex flex-wrap items-center gap-1.5">
                     {(
                       [
@@ -3174,7 +3174,7 @@ export default function AffiliateGuidedCockpit() {
                 </div>
 
                 {rulesSubTab === "rules" && copilotPrefs && (
-                  <section className="bg-white dark:bg-[#131A27] border border-orange-200 dark:border-orange-900/50 rounded-3xl p-6 shadow-sm space-y-4">
+                  <section className="bg-white dark:bg-[#11141c] border border-slate-200/80 dark:border-white/[0.08] rounded-2xl p-6 shadow-sm space-y-4">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div>
                         <h2 className="text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
@@ -3283,7 +3283,7 @@ export default function AffiliateGuidedCockpit() {
 
                 {/* Bloco 0: Relatório de Desempenho & Conversões Shopee */}
                 {rulesSubTab === "simulator" && conversionReport && (
-                  <section className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-sm space-y-4">
+                  <section className="bg-white dark:bg-[#11141c] border border-slate-200/80 dark:border-white/[0.08] rounded-2xl p-6 shadow-sm space-y-4">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div>
                         <h2 className="text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
@@ -3502,7 +3502,7 @@ export default function AffiliateGuidedCockpit() {
 
                 {/* Bloco 1: Simulador Realista de Renda Mensal */}
                 {rulesSubTab === "simulator" && (
-                <section className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-sm">
+                <section className="bg-white dark:bg-[#11141c] border border-slate-200/80 dark:border-white/[0.08] rounded-2xl p-6 sm:p-8 shadow-sm">
                   <div className="flex items-center gap-2.5 mb-1">
                     <Calculator className="w-5 h-5 text-commerce-orange" />
                     <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">
@@ -3659,7 +3659,7 @@ export default function AffiliateGuidedCockpit() {
                           className={`press-feedback px-3 py-1.5 rounded-xl text-xs font-bold border ${
                             selectedRulePillar === pil
                               ? "bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white"
-                              : "bg-white dark:bg-[#131A27] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800"
+                              : "bg-white dark:bg-[#11141c] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800"
                           }`}
                         >
                           {pil}
@@ -3672,7 +3672,7 @@ export default function AffiliateGuidedCockpit() {
                     {filteredRules.map((rule) => (
                       <div
                         key={rule.code}
-                        className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 flex flex-col justify-between gap-3"
+                        className="bg-white dark:bg-[#11141c] border border-slate-200/80 dark:border-white/[0.08] rounded-2xl p-5 flex flex-col justify-between gap-3"
                       >
                         <div className="space-y-2.5">
                           <div className="flex items-center justify-between text-xs font-bold">
@@ -3714,7 +3714,7 @@ export default function AffiliateGuidedCockpit() {
                 {/* Bloco 3: Cofre Local de Chaves Opcionais (Protegido por padrão) */}
                 {rulesSubTab === "vault" && (
                 <>
-                <section className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-sm">
+                <section className="bg-white dark:bg-[#11141c] border border-slate-200/80 dark:border-white/[0.08] rounded-2xl p-6 sm:p-8 shadow-sm">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-2">
                     <div className="flex items-center gap-2.5">
                       <KeyRound className="w-5 h-5 text-slate-700 dark:text-slate-300" />
@@ -3929,7 +3929,7 @@ export default function AffiliateGuidedCockpit() {
                 </section>
 
                 {/* Bloco 4: Backup Seguro da Base (Exportar / Importar JSON sem chaves) */}
-                <section className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-sm space-y-4">
+                <section className="bg-white dark:bg-[#11141c] border border-slate-200/80 dark:border-white/[0.08] rounded-2xl p-6 sm:p-8 shadow-sm space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
                       <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
@@ -4052,7 +4052,7 @@ export default function AffiliateGuidedCockpit() {
          ========================================================= */}
       {showAdvisorDrawer && (
         <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/45 backdrop-blur-[2px]">
-          <div className="w-full max-w-2xl bg-white dark:bg-[#131A27] h-full overflow-y-auto p-6 shadow-2xl border-l border-slate-200 dark:border-slate-800 space-y-5 animate-ease-out-enter">
+          <div className="w-full max-w-2xl bg-white dark:bg-[#11141c] h-full overflow-y-auto p-6 shadow-2xl border-l border-slate-200 dark:border-slate-800 space-y-5 animate-ease-out-enter">
             <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800">
               <div>
                 <h3 className="text-lg font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
@@ -4189,7 +4189,7 @@ export default function AffiliateGuidedCockpit() {
          ========================================================= */}
       {showNewProductForm && (
         <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/45 backdrop-blur-[2px]">
-          <div className="w-full max-w-2xl bg-white dark:bg-[#131A27] h-full overflow-y-auto p-6 shadow-2xl border-l border-slate-200 dark:border-slate-800 space-y-5 animate-ease-out-enter">
+          <div className="w-full max-w-2xl bg-white dark:bg-[#11141c] h-full overflow-y-auto p-6 shadow-2xl border-l border-slate-200 dark:border-slate-800 space-y-5 animate-ease-out-enter">
             <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800">
               <div>
                 <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
@@ -4409,7 +4409,7 @@ export default function AffiliateGuidedCockpit() {
          ========================================================= */}
       {remixModalProduct && (
         <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/45 backdrop-blur-[2px]">
-          <div className="w-full max-w-lg bg-white dark:bg-[#131A27] h-full overflow-y-auto p-6 shadow-2xl border-l border-slate-200 dark:border-slate-800 space-y-5 animate-ease-out-enter">
+          <div className="w-full max-w-lg bg-white dark:bg-[#11141c] h-full overflow-y-auto p-6 shadow-2xl border-l border-slate-200 dark:border-slate-800 space-y-5 animate-ease-out-enter">
             <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800">
               <div className="min-w-0">
                 <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
@@ -4602,7 +4602,7 @@ export default function AffiliateGuidedCockpit() {
             tabIndex={-1}
           >
             <div
-              className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-700 rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4"
+              className="bg-white dark:bg-[#11141c] border border-slate-200 dark:border-slate-700 rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-start justify-between gap-3">
@@ -4714,7 +4714,7 @@ export default function AffiliateGuidedCockpit() {
 
       {/* Card Flutuante de Progresso em Segundo Plano */}
       {(batchRunning || creatingVariation || attachingVideo || Boolean(autopilotBusyLabel)) && (
-        <div className="fixed bottom-5 left-5 z-40 bg-white dark:bg-[#131A27] border border-orange-300 dark:border-orange-900/60 rounded-2xl px-4 py-3 shadow-2xl flex items-center gap-3 max-w-xs">
+        <div className="fixed bottom-5 left-5 z-40 bg-white dark:bg-[#11141c] border border-orange-300 dark:border-orange-900/60 rounded-2xl px-4 py-3 shadow-2xl flex items-center gap-3 max-w-xs">
           <DotMatrixLoader
             label={
               batchStatusLabel ||

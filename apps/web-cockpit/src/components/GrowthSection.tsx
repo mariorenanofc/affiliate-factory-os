@@ -21,7 +21,7 @@ import type {
 import { apiFetch } from "../lib/api";
 import { extrairMensagemErro, sanitizarTextoLivre, urlSegura } from "../lib/sanitization";
 import { DotMatrixLoader } from "./DotMatrixLoader";
-import { ActionTooltip, SectionCard } from "./ui/UiPrimitives";
+import { ActionTooltip, PaginationBar, SectionCard } from "./ui/UiPrimitives";
 
 interface GrowthSectionProps {
   onNotify: (msg: string) => void;
@@ -72,6 +72,8 @@ export function GrowthSection({ onNotify }: GrowthSectionProps) {
   // Coupons state
   const [coupons, setCoupons] = useState<CouponItem[]>([]);
   const [couponTab, setCouponTab] = useState<"all" | "featured">("all");
+  const [couponPage, setCouponPage] = useState<number>(1);
+  const couponPageSize = 6;
   const [cStore, setCStore] = useState<string>("shopee");
   const [cCode, setCCode] = useState<string>("");
   const [cDiscountVal, setCDiscountVal] = useState<string>("");
@@ -654,7 +656,9 @@ export function GrowthSection({ onNotify }: GrowthSectionProps) {
               </p>
             ) : (
               <div className="space-y-2.5">
-                {visibleCoupons.map((cp) => (
+                {visibleCoupons
+                  .slice((couponPage - 1) * couponPageSize, couponPage * couponPageSize)
+                  .map((cp) => (
                   <div
                     key={cp.id}
                     className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50"
@@ -692,6 +696,13 @@ export function GrowthSection({ onNotify }: GrowthSectionProps) {
                     </div>
                   </div>
                 ))}
+                <PaginationBar
+                  page={couponPage}
+                  pageSize={couponPageSize}
+                  totalItems={visibleCoupons.length}
+                  onPageChange={setCouponPage}
+                  itemLabel="cupons"
+                />
               </div>
             )}
           </SectionCard>
