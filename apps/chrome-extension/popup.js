@@ -1,4 +1,4 @@
-const API = "http://127.0.0.1:8000";
+const API = "https://affiliate-factory-api.onrender.com";
 
 let activeUrl = "";
 
@@ -63,7 +63,7 @@ document.addEventListener("DOMContentLoaded", () => {
       statusEl.textContent = "Pronto! Produto salvo e Story gerado.";
     } catch (err) {
       statusEl.textContent =
-        err && err.message ? err.message : "Erro ao conectar com 127.0.0.1:8000.";
+        err && err.message ? err.message : "Erro ao conectar com a API do Affiliate Factory.";
     } finally {
       btnGen.disabled = false;
     }
