@@ -321,16 +321,66 @@ async def copilot_jarvis_command(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 @app.post("/api/copilot/tts")
 async def copilot_neural_tts(payload: Dict[str, Any]) -> Response:
+    import base64
     import edge_tts
 
     raw_text = str(payload.get("text") or "").strip()
     voice_key = str(payload.get("voice") or "Charon").strip()
+    allowed_voices = {"Charon", "Aoede", "Fenrir", "Kore", "Leda", "Orus", "Puck", "Zephyr"}
+    if voice_key not in allowed_voices:
+        voice_key = "Charon"
+
     clean = re.sub(r"https?://\S+", "", raw_text)
     clean = re.sub(r"[*_`#•📦⏰🎬📨⚙️🔥💸👉]+", " ", clean)
     clean = re.sub(r"\s+", " ", clean).strip()[:750]
     if not clean:
         raise HTTPException(status_code=400, detail="Texto vazio para leitura.")
 
+    cfg = get_all_settings()
+    gemini_key = str(cfg.get("gemini_api_key") or "").strip()
+
+    # 1. Voz nativa real do Gemini/Jarvis (Charon, Aoede, Fenrir, Kore, Leda, Orus, Puck, Zephyr)
+    if gemini_key:
+        try:
+            from google import genai
+
+            client = genai.Client(api_key=gemini_key, http_options={"api_version": "v1beta"})
+            for tts_model in ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"):
+                try:
+                    interaction = await asyncio.to_thread(
+                        client.interactions.create,
+                        model=tts_model,
+                        input=[
+                            {
+                                "type": "user_input",
+                                "content": [
+                                    {
+                                        "type": "text",
+                                        "text": clean,
+                                        "annotations": [
+                                            {
+                                                "type": "speech_metadata",
+                                                "style": "natural, clear, and helpful Brazilian Portuguese assistant",
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                        response_format={"type": "audio"},
+                        generation_config={"speech_config": [{"voice": voice_key}]},
+                    )
+                    out_audio = getattr(interaction, "output_audio", None)
+                    b64_data = getattr(out_audio, "data", None) if out_audio else None
+                    if b64_data:
+                        wav_bytes = base64.b64decode(b64_data)
+                        return Response(content=wav_bytes, media_type="audio/wav")
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+    # 2. Fallback neural Edge-TTS apenas se o Gemini TTS estiver indisponível
     voice_map: Dict[str, tuple[str, str, str]] = {
         "Charon": ("pt-BR-AntonioNeural", "+4%", "-4Hz"),
         "Fenrir": ("pt-BR-AntonioNeural", "+8%", "-8Hz"),
