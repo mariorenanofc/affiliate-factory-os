@@ -1468,7 +1468,7 @@ export default function AffiliateGuidedCockpit() {
                     : "bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/60"
                 }`}
               >
-              {apiOnline ? "â— Motor ativo" : "â— Reconectando"}
+              <span className="inline-flex items-center justify-center gap-1.5"><span className={`w-2 h-2 rounded-full ${apiOnline ? "bg-emerald-500" : "bg-amber-500"}`} />{apiOnline ? "Motor ativo" : "Reconectando"}</span>
               </span>
             )}
             <button
