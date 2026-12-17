@@ -16,12 +16,21 @@ import {
   X,
 } from "lucide-react";
 
+interface SpeechRecognitionResultAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike extends ArrayLike<SpeechRecognitionResultAlternativeLike> {
+  isFinal?: boolean;
+}
+
 interface SpeechRecognitionResultEventLike {
-  results: ArrayLike<ArrayLike<{ transcript: string }>>;
+  results: ArrayLike<SpeechRecognitionResultLike>;
 }
 
 interface SpeechRecognitionLike {
   lang: string;
+  continuous: boolean;
   interimResults: boolean;
   maxAlternatives: number;
   onresult: ((event: SpeechRecognitionResultEventLike) => void) | null;
@@ -223,6 +232,8 @@ export function CopilotDrawer({
   const [errorMsg, setErrorMsg] = useState("");
   const [listening, setListening] = useState<boolean>(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const silenceTimerRef = useRef<number | null>(null);
+  const latestVoiceTextRef = useRef<string>("");
   const endRef = useRef<HTMLDivElement | null>(null);
 
   const persistThreadChoice = (tid: number | null) => {
@@ -792,11 +803,32 @@ export function CopilotDrawer({
                   type="button"
                   disabled={loading}
                   onClick={() => {
-                    if (listening && recognitionRef.current) {
-                      recognitionRef.current.stop();
+                    const finalizeVoice = () => {
+                      if (silenceTimerRef.current) {
+                        window.clearTimeout(silenceTimerRef.current);
+                        silenceTimerRef.current = null;
+                      }
+                      if (recognitionRef.current) {
+                        try {
+                          recognitionRef.current.stop();
+                        } catch {
+                          // ignore stop error
+                        }
+                      }
                       setListening(false);
+                      const spoken = latestVoiceTextRef.current.trim();
+                      latestVoiceTextRef.current = "";
+                      if (spoken) {
+                        setInputText("");
+                        void sendChat({ message: `Jarvis: ${spoken}` });
+                      }
+                    };
+
+                    if (listening) {
+                      finalizeVoice();
                       return;
                     }
+
                     const win = window as unknown as {
                       SpeechRecognition?: SpeechRecognitionCtor;
                       webkitSpeechRecognition?: SpeechRecognitionCtor;
@@ -808,23 +840,41 @@ export function CopilotDrawer({
                     }
                     const rec = new Ctor();
                     rec.lang = "pt-BR";
-                    rec.interimResults = false;
+                    rec.continuous = true;
+                    rec.interimResults = true;
                     rec.maxAlternatives = 1;
+                    latestVoiceTextRef.current = "";
+
                     rec.onresult = (ev) => {
-                      const transcript = ev.results[0]?.[0]?.transcript?.trim() || "";
-                      setListening(false);
-                      if (transcript) {
-                        setInputText("");
-                        void sendChat({ message: `Jarvis: ${transcript}` });
+                      const chunks: string[] = [];
+                      for (let i = 0; i < ev.results.length; i += 1) {
+                        const txt = ev.results[i]?.[0]?.transcript || "";
+                        if (txt) chunks.push(txt);
                       }
+                      const combined = chunks.join(" ").replace(/\s+/g, " ").trim();
+                      latestVoiceTextRef.current = combined;
+                      setInputText(combined);
+
+                      if (silenceTimerRef.current) {
+                        window.clearTimeout(silenceTimerRef.current);
+                      }
+                      // Só envia após 2,4s seguidos de silêncio após parar de falar
+                      silenceTimerRef.current = window.setTimeout(() => {
+                        finalizeVoice();
+                      }, 2400);
                     };
-                    rec.onerror = () => setListening(false);
-                    rec.onend = () => setListening(false);
+                    rec.onerror = () => {
+                      if (silenceTimerRef.current) window.clearTimeout(silenceTimerRef.current);
+                      setListening(false);
+                    };
+                    rec.onend = () => {
+                      setListening(false);
+                    };
                     recognitionRef.current = rec;
                     setListening(true);
                     rec.start();
                   }}
-                  title={listening ? "Parar gravação de voz" : "Falar comando com Jarvis (pt-BR)"}
+                  title={listening ? "Parar e enviar agora" : "Falar comando com Jarvis (aguarda você terminar)"}
                   aria-label="Comando de voz Jarvis"
                   className={`p-2.5 rounded-xl border transition ${
                     listening

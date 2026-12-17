@@ -198,6 +198,7 @@ async def enqueue_creatives_batch(payload: Dict[str, Any]) -> Dict[str, Any]:
 @app.post("/api/copilot/jarvis")
 async def copilot_jarvis_command(payload: Dict[str, Any]) -> Dict[str, Any]:
     from app.services.automation_engine import is_within_business_window
+    from app.services.gemini_brain import plan_jarvis_action
     from app.services.render_queue import enqueue_product_video_renders, get_render_capacity_status
 
     cmd = sanitizar_texto_livre(str(payload.get("command") or ""), 400)
@@ -205,53 +206,78 @@ async def copilot_jarvis_command(payload: Dict[str, Any]) -> Dict[str, Any]:
     if not cmd:
         raise HTTPException(status_code=400, detail="Envie um comando para o Jarvis.")
 
-    low = cmd.lower()
     conn = get_conn()
     prods = [
         row_to_dict(r)
         for r in conn.execute(
-            "SELECT * FROM products ORDER BY id DESC LIMIT 5"
+            "SELECT id, title, platform, category, price, commission_rate, affiliate_url, original_url, created_at FROM products ORDER BY id DESC LIMIT 10"
         ).fetchall()
     ]
     pending_scheds = [
         row_to_dict(r)
         for r in conn.execute(
-            "SELECT * FROM scheduled_dispatches WHERE status = 'pending' ORDER BY id DESC LIMIT 5"
+            "SELECT id, product_id, channel, status, scheduled_for FROM scheduled_dispatches WHERE status = 'pending' ORDER BY id DESC LIMIT 10"
         ).fetchall()
     ]
+    creatives_recent = [
+        row_to_dict(r)
+        for r in conn.execute(
+            "SELECT id, product_id, status, created_at FROM creative_jobs ORDER BY id DESC LIMIT 10"
+        ).fetchall()
+    ]
+
+    cfg = get_all_settings()
+    cap = get_render_capacity_status()
+    in_window = is_within_business_window()
+    snapshot = {
+        "products": prods,
+        "pending_dispatches_count": len(pending_scheds),
+        "recent_creatives": creatives_recent,
+        "render_capacity": cap,
+        "business_window_active": in_window,
+        "business_window": "08:00-22:00 BRT",
+    }
+
+    plan = await asyncio.to_thread(
+        plan_jarvis_action,
+        cmd,
+        snapshot,
+        cfg.get("gemini_api_key", ""),
+    )
+    actions = plan.get("actions") or ["list_products"]
+    target_ids: List[int] = plan.get("product_ids") or []
+    prod_map = {int(p["id"]): p for p in prods if p and p.get("id")}
+    selected_prods = [prod_map[pid] for pid in target_ids if pid in prod_map]
+
     now = utc_now_iso()
     parts: List[str] = []
+    if plan.get("reply"):
+        parts.append(str(plan["reply"]))
+
     refresh_needed = False
 
-    if prods:
-        top3 = prods[:3]
-        lista = "\n".join(
-            f"• #{p['id']} {p['title'][:55]} — R$ {float(p['price'] or 0):.2f} ({float(p['commission_rate'] or 0):.0f}%)"
-            for p in top3
-            if p
-        )
-        parts.append(f"📦 Produtos recentes disponíveis:\n{lista}")
-    else:
-        parts.append("📦 Nenhum produto cadastrado ainda. Busque ofertas em 'Ofertas em Alta' ou capture pela extensão.")
+    if "list_products" in actions:
+        if selected_prods or prods:
+            show_list = selected_prods or prods[:3]
+            lista = "\n".join(
+                f"• #{p['id']} {p['title'][:55]} — R$ {float(p['price'] or 0):.2f} ({float(p['commission_rate'] or 0):.0f}%)"
+                for p in show_list
+                if p
+            )
+            parts.append(f"Produtos reais no banco:\n{lista}")
+        else:
+            parts.append("Você ainda não possui produtos cadastrados no banco. Busque em 'Ofertas em Alta' ou capture um link.")
 
-    if pending_scheds:
-        parts.append(f"⏰ Agendamentos pendentes na fila: {len(pending_scheds)} item(ns).")
-
-    wants_video = any(k in low for k in ("vídeo", "video", "gere", "gerar", "crie", "criar", "narração", "narracao"))
-    if wants_video and prods:
-        target_ids = [int(p["id"]) for p in prods[:3] if p]
+    if "queue_videos" in actions and target_ids:
         enqueued = enqueue_product_video_renders(target_ids)
         if enqueued:
             refresh_needed = True
             parts.append(
-                f"🎬 Enfileirei {len(enqueued)} vídeo(s) para renderização sequencial (1 por vez para preservar o servidor). Assim que ficarem prontos aparecem em Estúdio & Vídeos."
+                f"Enfileirei {len(enqueued)} vídeo(s) para renderização sequencial (1 por vez para preservar o servidor). Assim que terminarem aparecem em Estúdio & Vídeos."
             )
 
-    wants_dispatch = any(k in low for k in ("telegram", "publicar", "disparar", "agendar", "grupo"))
-    if wants_dispatch and prods:
-        for p in prods[:3]:
-            if not p:
-                continue
+    if "schedule_telegram" in actions and selected_prods:
+        for p in selected_prods:
             msg_txt = f"🔥 {p['title']}\n💸 Por R$ {float(p['price'] or 0):.2f}\n👉 {p.get('affiliate_url') or p.get('original_url') or ''}"
             conn.execute(
                 """
@@ -264,13 +290,13 @@ async def copilot_jarvis_command(payload: Dict[str, Any]) -> Dict[str, Any]:
         refresh_needed = True
         win_msg = (
             "dentro da janela ativa (08:00–22:00 BRT) e sairão no próximo ciclo."
-            if is_within_business_window()
-            else "aguardando o próximo horário comercial (08:00 BRT) para não disparar de madrugada."
+            if in_window
+            else "aguardando as 08:00 BRT para não disparar de madrugada."
         )
-        parts.append(f"📨 Agendei no Telegram os 3 itens — {win_msg}")
+        parts.append(f"Agendei {len(selected_prods)} envio(s) no Telegram — {win_msg}")
 
-    cap = get_render_capacity_status()
-    parts.append(f"⚙️ Motor: {cap['message']}")
+    cap_after = get_render_capacity_status()
+    parts.append(f"Capacidade do motor: {cap_after['message']}")
     reply_text = "\n\n".join(parts)
 
     conn.execute(

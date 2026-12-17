@@ -819,6 +819,102 @@ def generate_omni_remix_video(
     return None
 
 
+def plan_jarvis_action(
+    command: str,
+    db_snapshot: Dict[str, Any],
+    gemini_api_key: str,
+) -> Dict[str, Any]:
+    """
+    Planeja ações determinísticas do Jarvis com base EXCLUSIVA nos dados reais do banco.
+    Nunca inventa produtos, IDs, preços ou links.
+    """
+    valid_product_ids = {
+        int(p["id"]) for p in (db_snapshot.get("products") or []) if p and p.get("id")
+    }
+    low = command.lower()
+
+    # Fallback determinístico (caso Gemini esteja sem chave/cota)
+    fallback_actions: List[str] = ["list_products"]
+    if any(k in low for k in ("vídeo", "video", "gere", "gerar", "crie", "criar", "narração", "narracao")):
+        fallback_actions.append("queue_videos")
+    if any(k in low for k in ("telegram", "publicar", "disparar", "agendar", "grupo")):
+        fallback_actions.append("schedule_telegram")
+    fallback_ids = sorted(valid_product_ids, reverse=True)[:3]
+
+    client = _get_gemini_client(gemini_api_key, timeout_ms=12000)
+    if not client:
+        return {
+            "actions": fallback_actions,
+            "product_ids": fallback_ids,
+            "reply": "",
+        }
+
+    try:
+        from google.genai import types
+
+        prompt = (
+            "Você é o Jarvis, assistente operacional do Affiliate Factory OS.\n"
+            "REGRAS RÍGIDAS:\n"
+            "1. Use EXCLUSIVAMENTE os dados reais deste snapshot do banco de dados.\n"
+            "2. NUNCA invente produtos, títulos, preços, links, vendas ou agendamentos.\n"
+            "3. Só inclua em product_ids IDs que existam exatamente em snapshot.products.\n"
+            "4. Escolha apenas ações suportadas em actions:\n"
+            "   - 'list_products': listar produtos reais disponíveis\n"
+            "   - 'queue_videos': colocar os product_ids na fila sequencial de vídeo + narração\n"
+            "   - 'schedule_telegram': agendar disparo desses product_ids no Telegram (respeitando 08:00-22:00 BRT)\n"
+            "   - 'status_only': apenas responder status da fila/agendamentos/capacidade\n"
+            "5. Se não houver produtos no snapshot, retorne actions=['status_only'], product_ids=[], e diga claramente para o usuário buscar produtos em Ofertas em Alta ou capturar um link.\n\n"
+            f"COMANDO DO USUÁRIO: {command}\n\n"
+            f"SNAPSHOT REAL DO BANCO:\n{json.dumps(db_snapshot, ensure_ascii=False)}"
+        )
+
+        for model_name in TEXT_MODEL_CHAIN:
+            try:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        temperature=0.1,
+                        response_mime_type="application/json",
+                        response_schema={
+                            "type": "OBJECT",
+                            "properties": {
+                                "actions": {
+                                    "type": "ARRAY",
+                                    "items": {"type": "STRING"},
+                                },
+                                "product_ids": {
+                                    "type": "ARRAY",
+                                    "items": {"type": "INTEGER"},
+                                },
+                                "reply": {"type": "STRING"},
+                            },
+                            "required": ["actions", "product_ids", "reply"],
+                        },
+                    ),
+                )
+                record_ai_usage("gemini_text", success=True)
+                parsed = json.loads(resp.text or "{}")
+                allowed_actions = {"list_products", "queue_videos", "schedule_telegram", "status_only"}
+                actions = [a for a in (parsed.get("actions") or []) if a in allowed_actions]
+                pids = [int(pid) for pid in (parsed.get("product_ids") or []) if int(pid) in valid_product_ids]
+                return {
+                    "actions": actions or fallback_actions,
+                    "product_ids": pids[:3],
+                    "reply": str(parsed.get("reply") or "").strip(),
+                }
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    return {
+        "actions": fallback_actions,
+        "product_ids": fallback_ids,
+        "reply": "",
+    }
+
+
 def generate_omni_ai_video(
     reference_image_path: Path,
     visual_prompt: str,
@@ -874,5 +970,101 @@ def generate_omni_ai_video(
         print(f"[gemini_brain] Omni video falhou: {type(exc).__name__}: {exc}")
         record_ai_usage("gemini_video", success=False, error_text=f"{type(exc).__name__}: {exc}")
     return None
+
+
+def plan_jarvis_action(
+    command: str,
+    db_snapshot: Dict[str, Any],
+    gemini_api_key: str,
+) -> Dict[str, Any]:
+    """
+    Planeja ações determinísticas do Jarvis com base EXCLUSIVA nos dados reais do banco.
+    Nunca inventa produtos, IDs, preços ou links.
+    """
+    valid_product_ids = {
+        int(p["id"]) for p in (db_snapshot.get("products") or []) if p and p.get("id")
+    }
+    low = command.lower()
+
+    # Fallback determinístico (caso Gemini esteja sem chave/cota)
+    fallback_actions: List[str] = ["list_products"]
+    if any(k in low for k in ("vídeo", "video", "gere", "gerar", "crie", "criar", "narração", "narracao")):
+        fallback_actions.append("queue_videos")
+    if any(k in low for k in ("telegram", "publicar", "disparar", "agendar", "grupo")):
+        fallback_actions.append("schedule_telegram")
+    fallback_ids = sorted(valid_product_ids, reverse=True)[:3]
+
+    client = _get_gemini_client(gemini_api_key, timeout_ms=12000)
+    if not client:
+        return {
+            "actions": fallback_actions,
+            "product_ids": fallback_ids,
+            "reply": "",
+        }
+
+    try:
+        from google.genai import types
+
+        prompt = (
+            "Você é o Jarvis, assistente operacional do Affiliate Factory OS.\n"
+            "REGRAS RÍGIDAS:\n"
+            "1. Use EXCLUSIVAMENTE os dados reais deste snapshot do banco de dados.\n"
+            "2. NUNCA invente produtos, títulos, preços, links, vendas ou agendamentos.\n"
+            "3. Só inclua em product_ids IDs que existam exatamente em snapshot.products.\n"
+            "4. Escolha apenas ações suportadas em actions:\n"
+            "   - 'list_products': listar produtos reais disponíveis\n"
+            "   - 'queue_videos': colocar os product_ids na fila sequencial de vídeo + narração\n"
+            "   - 'schedule_telegram': agendar disparo desses product_ids no Telegram (respeitando 08:00-22:00 BRT)\n"
+            "   - 'status_only': apenas responder status da fila/agendamentos/capacidade\n"
+            "5. Se não houver produtos no snapshot, retorne actions=['status_only'], product_ids=[], e diga claramente para o usuário buscar produtos em Ofertas em Alta ou capturar um link.\n\n"
+            f"COMANDO DO USUÁRIO: {command}\n\n"
+            f"SNAPSHOT REAL DO BANCO:\n{json.dumps(db_snapshot, ensure_ascii=False)}"
+        )
+
+        for model_name in TEXT_MODEL_CHAIN:
+            try:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        temperature=0.1,
+                        response_mime_type="application/json",
+                        response_schema={
+                            "type": "OBJECT",
+                            "properties": {
+                                "actions": {
+                                    "type": "ARRAY",
+                                    "items": {"type": "STRING"},
+                                },
+                                "product_ids": {
+                                    "type": "ARRAY",
+                                    "items": {"type": "INTEGER"},
+                                },
+                                "reply": {"type": "STRING"},
+                            },
+                            "required": ["actions", "product_ids", "reply"],
+                        },
+                    ),
+                )
+                record_ai_usage("gemini_text", success=True)
+                parsed = json.loads(resp.text or "{}")
+                allowed_actions = {"list_products", "queue_videos", "schedule_telegram", "status_only"}
+                actions = [a for a in (parsed.get("actions") or []) if a in allowed_actions]
+                pids = [int(pid) for pid in (parsed.get("product_ids") or []) if int(pid) in valid_product_ids]
+                return {
+                    "actions": actions or fallback_actions,
+                    "product_ids": pids[:3],
+                    "reply": str(parsed.get("reply") or "").strip(),
+                }
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    return {
+        "actions": fallback_actions,
+        "product_ids": fallback_ids,
+        "reply": "",
+    }
 
 
