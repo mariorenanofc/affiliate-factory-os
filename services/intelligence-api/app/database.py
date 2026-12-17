@@ -694,9 +694,13 @@ def init_db() -> None:
             profiles,
         )
 
-    # Seed initial high-potential Blue Ocean products if empty so the dashboard is alive on first boot
+    # Seed initial high-potential Blue Ocean products ONLY ONCE (never resurrect after user deletes them)
+    cur.execute("SELECT value FROM settings WHERE key = ?", ("demo_products_seeded",))
+    seed_flag_row = cur.fetchone()
+    already_seeded_demo = bool(seed_flag_row and str(seed_flag_row["value"]) == "yes")
     cur.execute("SELECT COUNT(*) as cnt FROM products")
-    if cur.fetchone()["cnt"] == 0:
+    prod_cnt = int(cur.fetchone()["cnt"])
+    if prod_cnt == 0 and not already_seeded_demo:
         seed_products = [
             (
                 1,
@@ -819,6 +823,17 @@ def init_db() -> None:
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             seed_products,
+        )
+        already_seeded_demo = True
+
+    if prod_cnt > 0 or already_seeded_demo:
+        cur.execute(
+            """
+            INSERT INTO settings (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+            """,
+            ("demo_products_seeded", "yes", utc_now_iso()),
         )
 
     if is_postgres():

@@ -655,6 +655,7 @@ def update_product(product_id: int, req: ProductCreateRequest) -> Dict[str, Any]
 @app.delete("/api/products/{product_id}")
 def delete_product(product_id: int) -> Dict[str, Any]:
     conn = get_conn()
+    conn.execute("DELETE FROM scheduled_dispatches WHERE product_id = ?", (product_id,))
     conn.execute("DELETE FROM creative_jobs WHERE product_id = ?", (product_id,))
     conn.execute("DELETE FROM products WHERE id = ?", (product_id,))
     conn.commit()
@@ -1465,13 +1466,22 @@ async def poll_telegram_now() -> Dict[str, Any]:
     return await poll_telegram_links_once()
 
 
+def _get_valid_mcp_tokens() -> set[str]:
+    cfg = get_all_settings()
+    tokens: set[str] = set()
+    for candidate in (cfg.get("mcp_access_token"), os.environ.get("MCP_ACCESS_TOKEN")):
+        val = str(candidate or "").strip()
+        if val:
+            tokens.add(val)
+    return tokens
+
+
 @app.post("/mcp")
 @app.post("/api/mcp")
 async def mcp_endpoint(request: Request, body: Dict[str, Any]) -> Dict[str, Any]:
     from app.services.mcp_server import handle_mcp_jsonrpc
 
-    cfg = get_all_settings()
-    expected_token = str(cfg.get("mcp_access_token") or os.environ.get("MCP_ACCESS_TOKEN") or "").strip()
+    valid_tokens = _get_valid_mcp_tokens()
     client_host = request.client.host if request.client else ""
     is_local = client_host in {"127.0.0.1", "::1", "localhost"}
 
@@ -1482,7 +1492,7 @@ async def mcp_endpoint(request: Request, body: Dict[str, Any]) -> Dict[str, Any]
         if auth_header.lower().startswith("bearer ")
         else query_token.strip()
     )
-    if not is_local and expected_token and provided != expected_token:
+    if not is_local and valid_tokens and provided not in valid_tokens:
         raise HTTPException(status_code=401, detail="Token MCP inválido ou ausente.")
 
     return await handle_mcp_jsonrpc(body)
@@ -1509,15 +1519,14 @@ def _require_admin_token_if_remote(request: Request) -> None:
     client_host = request.client.host if request.client else ""
     if client_host in {"127.0.0.1", "::1", "localhost"}:
         return
-    cfg = get_all_settings()
-    expected = str(cfg.get("mcp_access_token") or os.environ.get("MCP_ACCESS_TOKEN") or "").strip()
+    valid_tokens = _get_valid_mcp_tokens()
     auth_header = request.headers.get("authorization", "")
     provided = (
         auth_header.removeprefix("Bearer ").strip()
         if auth_header.lower().startswith("bearer ")
         else request.query_params.get("token", "").strip()
     )
-    if expected and provided != expected:
+    if valid_tokens and provided not in valid_tokens:
         raise HTTPException(
             status_code=401,
             detail="Informe o Token de Segurança (MCP_ACCESS_TOKEN) para exportar ou importar backups remotamente.",
