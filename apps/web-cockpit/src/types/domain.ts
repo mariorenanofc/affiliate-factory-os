@@ -3,6 +3,7 @@ import type { CaptionPhrase } from "../remotion/ProductPromoVertical";
 export type StationId =
   | "start"
   | "ideas"
+  | "hot_offers"
   | "evaluate"
   | "publish"
   | "templates"

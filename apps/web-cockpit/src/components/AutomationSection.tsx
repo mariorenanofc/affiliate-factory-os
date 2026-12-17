@@ -5,9 +5,7 @@ import {
   Bot,
   CalendarClock,
   CheckCircle2,
-  Chrome,
   Clock,
-  Copy,
   Play,
   Plus,
   Radio,
@@ -23,13 +21,14 @@ import type {
   ProductItem,
   ScheduledDispatch,
 } from "../types/domain";
-import { API_BASE, apiFetch } from "../lib/api";
+import { apiFetch } from "../lib/api";
 import {
   extrairMensagemErro,
   formatarDataPTBR,
   formatarMoedaBRL,
 } from "../lib/sanitization";
 import { DotMatrixLoader } from "./DotMatrixLoader";
+import { ConnectAiMcpCard } from "./ConnectAiMcpCard";
 import { ActionTooltip, SectionCard } from "./ui/UiPrimitives";
 
 interface AutomationSectionProps {
@@ -909,87 +908,15 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
 
       {/* ABA 5: CONECTAR IA (MCP) & EXTENSÃO DO CHROME */}
       {subTab === "connect" && (
-        <div className="grid lg:grid-cols-2 gap-5 items-start">
-          <SectionCard className="space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-commerce-orange" />
-                Conector MCP (Claude, ChatGPT &amp; Muse)
-              </h3>
-              <button
-                type="button"
-                onClick={() => {
-                  void navigator.clipboard.writeText(`${API_BASE}/mcp`);
-                  onNotify("Endereço MCP copiado!");
-                }}
-                className="press-feedback inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold"
-              >
-                <Copy className="w-3.5 h-3.5" />
-                Copiar MCP
-              </button>
-            </div>
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-mono text-xs text-commerce-orange break-all">
-              {API_BASE}/mcp
-            </div>
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs">
-                <span className="font-bold text-slate-700 dark:text-slate-300">Token Bearer: </span>
-                <span className="font-mono text-emerald-700 dark:text-emerald-400">
-                  {freshMcpToken || mcpTokenPreview || "Configurado"}
-                </span>
-              </div>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  void (async () => {
-                    try {
-                      const res = await apiFetch<{ token: string; token_preview: string }>(
-                        "/api/mcp/rotate-token",
-                        { method: "POST" }
-                      );
-                      setFreshMcpToken(res.token);
-                      setMcpTokenPreview(res.token_preview);
-                      await navigator.clipboard.writeText(`${API_BASE}/mcp?token=${res.token}`);
-                      onNotify("Novo Token MCP gerado e URL completa copiada!");
-                    } catch (err: unknown) {
-                      onNotify(extrairMensagemErro(err));
-                    }
-                  })()
-                }
-                className="press-feedback px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold"
-              >
-                Gerar &amp; Copiar URL com Token
-              </button>
-            </div>
-            <ul className="text-xs text-slate-600 dark:text-slate-300 space-y-1.5 list-disc pl-4">
-              <li>
-                <strong>Claude / ChatGPT / Muse:</strong> adicione como conector Streamable HTTP usando o endereço acima.
-              </li>
-              <li>
-                <strong>Ferramentas expostas:</strong> <code>generate_promotion</code>, <code>search_hot_offers</code>, <code>schedule_dispatch</code> e <code>get_reports_summary</code>.
-              </li>
-            </ul>
-          </SectionCard>
-
-          <SectionCard className="space-y-4">
-            <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-              <Chrome className="w-4 h-4 text-commerce-orange" />
-              Extensão do Chrome (Capturador 1-Clique)
-            </h3>
-            <p className="text-xs text-slate-600 dark:text-slate-300">
-              Capture qualquer produto direto da página da Shopee ou Mercado Livre sem sair da loja! A extensão já está pronta no seu projeto:
-            </p>
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-mono text-[11px] text-slate-700 dark:text-slate-300 break-all">
-              affiliate-factory-os/apps/chrome-extension
-            </div>
-            <ol className="text-xs text-slate-600 dark:text-slate-300 space-y-1 list-decimal pl-4">
-              <li>Abra <code>chrome://extensions</code> no Google Chrome.</li>
-              <li>Ative <strong>Modo do desenvolvedor</strong> no canto superior direito.</li>
-              <li>Clique em <strong>Carregar sem compactação</strong> e selecione a pasta <code>apps/chrome-extension</code>.</li>
-            </ol>
-          </SectionCard>
-        </div>
+        <ConnectAiMcpCard
+          tokenPreview={mcpTokenPreview}
+          freshToken={freshMcpToken}
+          onTokenRotated={(token, preview) => {
+            setFreshMcpToken(token);
+            setMcpTokenPreview(preview);
+          }}
+          onNotify={onNotify}
+        />
       )}
     </div>
   );

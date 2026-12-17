@@ -65,6 +65,7 @@ import { StoryDispatchModal } from "../components/StoryDispatchModal";
 import { TemplatesStudioSection } from "../components/TemplatesStudioSection";
 import { AutomationSection } from "../components/AutomationSection";
 import { GrowthSection } from "../components/GrowthSection";
+import { HotOffersDiscovery } from "../components/HotOffersDiscovery";
 import { SetupGuide } from "../components/SetupGuide";
 import {
   BusinessRuleVisual,
@@ -1242,6 +1243,14 @@ export default function AffiliateGuidedCockpit() {
       title: "Radar & Ideias",
       subtitle: "Tendências e IA",
       icon: Sparkles,
+    },
+    {
+      id: "hot_offers" as const,
+      group: "OPERAÇÃO",
+      step: "★",
+      title: "Ofertas em Alta",
+      subtitle: "Vitrine por loja",
+      icon: Flame,
     },
     {
       id: "evaluate" as const,
@@ -3096,6 +3105,15 @@ export default function AffiliateGuidedCockpit() {
                   />
                 )}
               </>
+            )}
+            {station === "hot_offers" && (
+              <HotOffersDiscovery
+                nicheProfileId={selectedProfileId || 1}
+                savedProducts={products}
+                onNotify={showNotice}
+                onOpenStory={(p) => setStoryModalProduct(p)}
+                onSavedProduct={() => void refreshWorkspace()}
+              />
             )}
             {station === "templates" && (
               <TemplatesStudioSection onNotify={showNotice} />
