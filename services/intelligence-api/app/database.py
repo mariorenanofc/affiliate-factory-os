@@ -838,7 +838,22 @@ def get_all_settings() -> Dict[str, str]:
     conn = get_conn()
     rows = conn.execute("SELECT key, value FROM settings").fetchall()
     conn.close()
-    return {r["key"]: r["value"] for r in rows}
+    result = {r["key"]: r["value"] for r in rows}
+    env_fallbacks = {
+        "gemini_api_key": "GEMINI_API_KEY",
+        "shopee_app_id": "SHOPEE_APP_ID",
+        "shopee_app_secret": "SHOPEE_APP_SECRET",
+        "meli_access_token": "MELI_ACCESS_TOKEN",
+        "youtube_api_key": "YOUTUBE_API_KEY",
+        "telegram_bot_token": "TELEGRAM_BOT_TOKEN",
+        "mcp_access_token": "MCP_ACCESS_TOKEN",
+    }
+    for cfg_key, env_name in env_fallbacks.items():
+        if not str(result.get(cfg_key) or "").strip():
+            env_val = str(os.environ.get(env_name) or "").strip()
+            if env_val:
+                result[cfg_key] = env_val
+    return result
 
 
 def update_settings(updates: Dict[str, str]) -> Dict[str, str]:
