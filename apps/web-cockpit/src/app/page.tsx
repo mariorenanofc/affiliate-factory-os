@@ -1617,79 +1617,62 @@ export default function AffiliateGuidedCockpit() {
             )}
 
             {station === "start" && (
-              <div className="space-y-5">
-                {aiUsage && (
-                  <div
-                    className={`rounded-2xl border px-5 py-4 shadow-sm space-y-2 ${
-                      aiUsage.gemini.status === "credits_depleted_402" ||
-                      aiUsage.gemini.status === "quota_429"
-                        ? "bg-amber-50/70 dark:bg-amber-950/20 border-amber-300 dark:border-amber-800"
-                        : "bg-white dark:bg-[#131A27] border-slate-200 dark:border-slate-800"
-                    }`}
-                  >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div className="space-y-0.5">
-                        <div className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                          <Sparkles className="w-4 h-4 text-commerce-orange" />
-                          Monitor de Tokens, Créditos &amp; Agente Recomendado
-                        </div>
-                        <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+              <div className="space-y-5 max-w-5xl mx-auto">
+                {/* Faixa única e limpa de status da IA + Copiloto (sem poluição de múltiplos cards) */}
+                {(aiUsage || copilotPrefs) && (
+                  <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800/80 bg-white dark:bg-[#111827] px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white">
+                        <Sparkles className="w-3.5 h-3.5 text-commerce-orange" />
+                        Motor IA:
+                      </span>
+                      {aiUsage && (
+                        <span className="rounded-full bg-slate-100 dark:bg-slate-800/90 px-2.5 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-300">
                           {aiUsage.recommendation.title}
-                        </p>
-                        <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                          {aiUsage.recommendation.detail}
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                          Ollama: {aiUsage.counters.ollama_calls} • Gemini Txt: {aiUsage.counters.gemini_text_calls} • Vídeo IA: {aiUsage.counters.gemini_video_calls}
                         </span>
-                        {aiUsage.recommendation.can_switch_to_economic && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await apiFetch("/api/settings", {
-                                method: "PUT",
-                                body: JSON.stringify({
-                                  ...settingsForm,
-                                  video_engine_mode: "local_only",
-                                }),
-                              });
-                              await refreshWorkspace();
-                              showNotice("Modo Econômico (Ollama + 3-Shots/Vídeo Real) ativado!");
-                            }}
-                            className="press-feedback px-3 py-1.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold"
-                          >
-                            Ativar Modo Econômico (Ollama + 3-Shots)
-                          </button>
-                        )}
-                      </div>
+                      )}
+                      {copilotPrefs && (
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Foco: <strong className="text-slate-700 dark:text-slate-200">{copilotPrefs.preferred_niches.slice(0, 2).join(", ")}</strong> • Comissão ≥ {copilotPrefs.min_commission_pct}%
+                        </span>
+                      )}
                     </div>
-                  </div>
-                )}
-                {copilotPrefs && (
-                  <div className="bg-white dark:bg-[#131A27] border border-orange-200 dark:border-orange-900/50 rounded-2xl px-5 py-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="text-xs text-slate-700 dark:text-slate-300">
-                      <span className="font-extrabold text-slate-900 dark:text-white">
-                        Copiloto sincronizado:
-                      </span>{" "}
-                      foco em <strong>{copilotPrefs.preferred_niches.slice(0, 2).join(", ")}</strong> • público{" "}
-                      <strong>{copilotPrefs.target_audience}</strong> • comissão ≥{" "}
-                      <strong>{copilotPrefs.min_commission_pct}%</strong> • voz{" "}
-                      <strong>{copilotPrefs.preferred_voice_rate}</strong>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {aiUsage?.recommendation.can_switch_to_economic && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiFetch("/api/settings", {
+                              method: "PUT",
+                              body: JSON.stringify({
+                                ...settingsForm,
+                                video_engine_mode: "local_only",
+                              }),
+                            });
+                            await refreshWorkspace();
+                            showNotice("Modo Econômico ativado!");
+                          }}
+                          className="press-feedback px-3 py-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-500 text-xs font-semibold hover:bg-amber-500/20"
+                        >
+                          Modo Econômico
+                        </button>
+                      )}
+                      {copilotPrefs && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openCopilotWithPrompt(
+                              "Avalie minha configuração atual (API Shopee, Voz e Meta Diária) e diga o que posso melhorar"
+                            )
+                          }
+                          className="press-feedback inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 hover:border-commerce-orange/50 text-slate-800 dark:text-slate-200 font-semibold px-3 py-1.5 text-xs transition-colors"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 text-commerce-orange" />
+                          Revisar com Copiloto
+                        </button>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        openCopilotWithPrompt(
-                          "Avalie minha configuração atual (API Shopee, Ollama, Voz e Meta Diária) e diga o que posso melhorar"
-                        )
-                      }
-                      className="press-feedback shrink-0 inline-flex items-center gap-1.5 bg-commerce-orange hover:bg-orange-700 text-white font-bold px-3.5 py-2 rounded-xl text-xs"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      Avaliar Configuração com Copiloto
-                    </button>
                   </div>
                 )}
                 <SetupGuide

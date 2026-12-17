@@ -44,7 +44,7 @@ interface SectionCardProps {
 export function SectionCard({ children, className = "" }: SectionCardProps) {
   return (
     <section
-      className={`bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs transition-all duration-200 ${className}`}
+      className={`bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6 shadow-xs transition-all duration-200 ${className}`}
     >
       {children}
     </section>
