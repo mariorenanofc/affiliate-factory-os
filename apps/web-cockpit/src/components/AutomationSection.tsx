@@ -21,7 +21,7 @@ import type {
   ProductItem,
   ScheduledDispatch,
 } from "../types/domain";
-import { apiFetch } from "../lib/api";
+import { apiFetch, getSwrCache, setSwrCache } from "../lib/api";
 import {
   extrairMensagemErro,
   formatarDataPTBR,
@@ -89,7 +89,27 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
   const historyPageSize = 6;
 
   const loadAll = async () => {
-    setLoading(true);
+    type AutomationCachePayload = {
+      schedRes: { upcoming: ScheduledDispatch[]; sent: ScheduledDispatch[] };
+      rotRes: { items: AutopilotRoutine[] };
+      botRes: { telegram_bot_configured: boolean; telegram_channel_id: string };
+      monRes: { items: MonitoringRuleItem[] };
+      mcpRes: { token_preview: string };
+    };
+    const cached = getSwrCache<AutomationCachePayload>("automation:all");
+    if (cached) {
+      setUpcoming(cached.schedRes.upcoming || []);
+      setSentHistory(cached.schedRes.sent || []);
+      setRoutines(cached.rotRes.items || []);
+      setBotConfigured(Boolean(cached.botRes.telegram_bot_configured));
+      setChannelIdInput(cached.botRes.telegram_channel_id || "");
+      setMonRules(cached.monRes.items || []);
+      setMcpTokenPreview(cached.mcpRes.token_preview || "");
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+
     try {
       const [schedRes, rotRes, botRes, monRes, mcpRes] = await Promise.all([
         apiFetch<{ upcoming: ScheduledDispatch[]; sent: ScheduledDispatch[] }>("/api/scheduler"),
@@ -101,6 +121,13 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
         apiFetch<{ items: MonitoringRuleItem[] }>("/api/monitoring/rules"),
         apiFetch<{ token_preview: string }>("/api/mcp/info"),
       ]);
+      setSwrCache<AutomationCachePayload>("automation:all", {
+        schedRes,
+        rotRes,
+        botRes,
+        monRes,
+        mcpRes,
+      });
       setUpcoming(schedRes.upcoming || []);
       setSentHistory(schedRes.sent || []);
       setRoutines(rotRes.items || []);
@@ -109,7 +136,7 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
       setMonRules(monRes.items || []);
       setMcpTokenPreview(mcpRes.token_preview || "");
     } catch (err: unknown) {
-      onNotify(extrairMensagemErro(err));
+      if (!cached) onNotify(extrairMensagemErro(err));
     } finally {
       setLoading(false);
     }

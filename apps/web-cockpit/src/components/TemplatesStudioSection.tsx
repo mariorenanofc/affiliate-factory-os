@@ -18,7 +18,7 @@ import type {
   StoryTemplate,
   StoryTemplateColors,
 } from "../types/domain";
-import { apiFetch, API_BASE, mediaUrl } from "../lib/api";
+import { apiFetch, API_BASE, getSwrCache, mediaUrl, setSwrCache } from "../lib/api";
 import { extrairMensagemErro } from "../lib/sanitization";
 import { DotMatrixLoader } from "./DotMatrixLoader";
 import { ActionTooltip, SectionCard } from "./ui/UiPrimitives";
@@ -139,8 +139,34 @@ export function TemplatesStudioSection({ onNotify }: TemplatesStudioSectionProps
 
   useEffect(() => {
     let active = true;
+    type TemplatesCachePayload = {
+      dtRes: { items: DispatchTemplate[] };
+      stRes: { items: StoryTemplate[] };
+      botRes: { behavior: Partial<BotBehaviorSettings>; shopee_video_extra_info: string };
+    };
+    const applyPayload = (data: TemplatesCachePayload) => {
+      const dList = data.dtRes.items || [];
+      const sList = data.stRes.items || [];
+      setDispatchTemplates(dList);
+      setStoryTemplates(sList);
+      applyDispatchToForm(
+        dList.find((t) => t.store_key === "DEFAULT") || dList[0]
+      );
+      applyStoryToForm(
+        sList.find((t) => t.variant === "default") || sList[0]
+      );
+      setBehavior({ ...DEFAULT_BEHAVIOR, ...(data.botRes.behavior || {}) });
+      setShopeeExtraInfo(data.botRes.shopee_video_extra_info || "");
+    };
+
+    const cached = getSwrCache<TemplatesCachePayload>("templates:all");
+    if (cached) {
+      applyPayload(cached);
+      setLoading(false);
+    }
+
     const loadAll = async () => {
-      setLoading(true);
+      if (!cached) setLoading(true);
       try {
         const [dtRes, stRes, botRes] = await Promise.all([
           apiFetch<{ items: DispatchTemplate[] }>("/api/templates/dispatch"),
@@ -151,20 +177,11 @@ export function TemplatesStudioSection({ onNotify }: TemplatesStudioSectionProps
           }>("/api/bot/settings"),
         ]);
         if (!active) return;
-        const dList = dtRes.items || [];
-        const sList = stRes.items || [];
-        setDispatchTemplates(dList);
-        setStoryTemplates(sList);
-        applyDispatchToForm(
-          dList.find((t) => t.store_key === "DEFAULT") || dList[0]
-        );
-        applyStoryToForm(
-          sList.find((t) => t.variant === "default") || sList[0]
-        );
-        setBehavior({ ...DEFAULT_BEHAVIOR, ...(botRes.behavior || {}) });
-        setShopeeExtraInfo(botRes.shopee_video_extra_info || "");
+        const fresh: TemplatesCachePayload = { dtRes, stRes, botRes };
+        setSwrCache("templates:all", fresh);
+        applyPayload(fresh);
       } catch (err: unknown) {
-        if (active) onNotify(extrairMensagemErro(err));
+        if (active && !cached) onNotify(extrairMensagemErro(err));
       } finally {
         if (active) setLoading(false);
       }

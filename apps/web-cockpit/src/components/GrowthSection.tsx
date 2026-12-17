@@ -18,7 +18,7 @@ import type {
   CouponItem,
   GroupRotator,
 } from "../types/domain";
-import { apiFetch } from "../lib/api";
+import { apiFetch, getSwrCache, setSwrCache } from "../lib/api";
 import { extrairMensagemErro, sanitizarTextoLivre, urlSegura } from "../lib/sanitization";
 import { DotMatrixLoader } from "./DotMatrixLoader";
 import { ActionTooltip, PaginationBar, SectionCard } from "./ui/UiPrimitives";
@@ -103,8 +103,34 @@ export function GrowthSection({ onNotify }: GrowthSectionProps) {
 
   useEffect(() => {
     let active = true;
+    type GrowthCachePayload = {
+      bioRes: BioConfigResponse;
+      coupRes: { items: CouponItem[] };
+      rotRes: { items: GroupRotator[] };
+      banRes: { items: SiteBannerItem[] };
+      postRes: { items: SitePostItem[] };
+    };
+    const applyPayload = (data: GrowthCachePayload) => {
+      setBioTitle(data.bioRes.bio_title || "");
+      setBioDesc(data.bioRes.bio_description || "");
+      setAvatarUrl(data.bioRes.avatar_url || "");
+      setDelayMin(data.bioRes.publish_delay_minutes || 0);
+      setShowInterstitial(Boolean(data.bioRes.show_coupon_interstitial));
+      setBioLinks(data.bioRes.links || []);
+      setCoupons(data.coupRes.items || []);
+      setRotators(data.rotRes.items || []);
+      setBanners(data.banRes.items || []);
+      setPosts(data.postRes.items || []);
+    };
+
+    const cached = getSwrCache<GrowthCachePayload>("growth:all");
+    if (cached) {
+      applyPayload(cached);
+      setLoading(false);
+    }
+
     const load = async () => {
-      setLoading(true);
+      if (!cached) setLoading(true);
       try {
         const [bioRes, coupRes, rotRes, banRes, postRes] = await Promise.all([
           apiFetch<BioConfigResponse>("/api/bio"),
@@ -114,18 +140,11 @@ export function GrowthSection({ onNotify }: GrowthSectionProps) {
           apiFetch<{ items: SitePostItem[] }>("/api/site/posts"),
         ]);
         if (!active) return;
-        setBioTitle(bioRes.bio_title || "");
-        setBioDesc(bioRes.bio_description || "");
-        setAvatarUrl(bioRes.avatar_url || "");
-        setDelayMin(bioRes.publish_delay_minutes || 0);
-        setShowInterstitial(Boolean(bioRes.show_coupon_interstitial));
-        setBioLinks(bioRes.links || []);
-        setCoupons(coupRes.items || []);
-        setRotators(rotRes.items || []);
-        setBanners(banRes.items || []);
-        setPosts(postRes.items || []);
+        const fresh: GrowthCachePayload = { bioRes, coupRes, rotRes, banRes, postRes };
+        setSwrCache("growth:all", fresh);
+        applyPayload(fresh);
       } catch (err: unknown) {
-        if (active) onNotify(extrairMensagemErro(err));
+        if (active && !cached) onNotify(extrairMensagemErro(err));
       } finally {
         if (active) setLoading(false);
       }

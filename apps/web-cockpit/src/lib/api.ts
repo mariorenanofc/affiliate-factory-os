@@ -1,5 +1,15 @@
 import { urlSegura } from "./sanitization";
 
+const swrMemoryCache = new Map<string, unknown>();
+
+export function getSwrCache<T>(key: string): T | undefined {
+  return swrMemoryCache.get(key) as T | undefined;
+}
+
+export function setSwrCache<T>(key: string, data: T): void {
+  swrMemoryCache.set(key, data);
+}
+
 export const API_BASE = (
   process.env.NEXT_PUBLIC_API_URL ||
   process.env.NEXT_PUBLIC_API_BASE ||

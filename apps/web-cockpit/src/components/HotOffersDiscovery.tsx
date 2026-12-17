@@ -18,7 +18,7 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import { apiFetch } from "../lib/api";
+import { apiFetch, getSwrCache, setSwrCache } from "../lib/api";
 import {
   extrairMensagemErro,
   formatarMoedaBRL,
@@ -177,21 +177,33 @@ export function HotOffersDiscovery({
 
   const loadOffers = useCallback(
     async (keyword: string, categoryLabel: string | null = null) => {
-      setLoading(true);
       const cleanKw = sanitizarTextoLivre(keyword, 80) || DEFAULT_KEYWORD;
+      const endpoint = `/api/products/shopee-discover?keyword=${encodeURIComponent(cleanKw)}`;
       setActiveKeyword(cleanKw);
       setActiveCategoryLabel(categoryLabel);
       setPage(1);
+
+      const cached = getSwrCache<ShopeeDiscoverResponse>(endpoint);
+      if (cached) {
+        setOffers(Array.isArray(cached.offers) ? cached.offers : []);
+        setLiveApi(Boolean(cached.live_api));
+        setApiMessage(cached.message || "");
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
+
       try {
-        const res = await apiFetch<ShopeeDiscoverResponse>(
-          `/api/products/shopee-discover?keyword=${encodeURIComponent(cleanKw)}`
-        );
+        const res = await apiFetch<ShopeeDiscoverResponse>(endpoint);
+        setSwrCache(endpoint, res);
         setOffers(Array.isArray(res.offers) ? res.offers : []);
         setLiveApi(Boolean(res.live_api));
         setApiMessage(res.message || "");
       } catch (err) {
-        onNotify(extrairMensagemErro(err));
-        setOffers([]);
+        if (!cached) {
+          onNotify(extrairMensagemErro(err));
+          setOffers([]);
+        }
       } finally {
         setLoading(false);
       }
