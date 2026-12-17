@@ -1,5 +1,6 @@
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -476,13 +477,18 @@ async def discover_copilot_candidates(
     app_id = cfg.get("shopee_app_id", "")
     app_secret = cfg.get("shopee_app_secret", "")
     if app_id and app_secret:
-        search_kw = focus_query or (memory.get("preferred_niches") or ["casa cozinha"])[0]
+        rotating_pool = [
+            str(n).split()[0] for n in (memory.get("preferred_niches") or []) if str(n).strip()
+        ] + [
+            str(h).split()[0] for h in (seasonal["current_window"].get("hot_niches") or []) if str(h).strip()
+        ] + ["organizador", "limpeza", "parafusadeira", "fone", "perfume"]
+        search_kw = focus_query or random.choice(rotating_pool)
         try:
             shopee_res = await fetch_shopee_affiliate_offers(
                 app_id=app_id,
                 app_secret=app_secret,
                 keyword=search_kw,
-                limit=12,
+                limit=16,
             )
             shopee_items = shopee_res.get("items", []) if isinstance(shopee_res, dict) else (shopee_res or [])
             for item in shopee_items:
@@ -634,6 +640,7 @@ async def discover_copilot_candidates(
             score += 12.0
         if cand.get("affiliate_url"):
             score += 15.0
+        score += random.uniform(0.0, 5.0)
 
         cand.pop("_keywords", None)
         scored.append((score, cand))
