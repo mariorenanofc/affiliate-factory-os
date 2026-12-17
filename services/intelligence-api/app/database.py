@@ -1,10 +1,18 @@
 import json
 import os
+import re
 import secrets
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+except ImportError:  # local dev without psycopg installed falls back to sqlite3
+    psycopg = None  # type: ignore[assignment]
+    dict_row = None  # type: ignore[assignment]
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
@@ -12,11 +20,202 @@ MEDIA_DIR = BASE_DIR / "media"
 DB_PATH = DATA_DIR / "affiliate_os.db"
 
 
+def _get_database_url() -> str:
+    url = str(os.environ.get("DATABASE_URL") or "").strip()
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://") :]
+    return url
+
+
+def is_postgres() -> bool:
+    return bool(_get_database_url()) and psycopg is not None
+
+
+def _replace_qmarks_outside_quotes(sql: str) -> str:
+    """Converte placeholders '?' do SQLite para '%s' do psycopg sem alterar strings literais."""
+    out: List[str] = []
+    in_single = False
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "'":
+            if in_single and i + 1 < n and sql[i + 1] == "'":
+                out.append("''")
+                i += 2
+                continue
+            in_single = not in_single
+            out.append(ch)
+        elif ch == "?" and not in_single:
+            out.append("%s")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _adapt_sql_for_pg(sql: str, for_single_insert_returning: bool = True) -> Tuple[str, bool]:
+    """Adapta SQL escrito para SQLite para rodar com segurança em PostgreSQL."""
+    cleaned = sql.strip()
+    if not cleaned:
+        return "", False
+
+    # Ignora PRAGMAs específicos de SQLite
+    if re.match(r"^PRAGMA\b", cleaned, flags=re.IGNORECASE):
+        return "", False
+
+    # DDL: AUTOINCREMENT -> SERIAL PRIMARY KEY, REAL -> DOUBLE PRECISION
+    cleaned = re.sub(
+        r"\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b",
+        "SERIAL PRIMARY KEY",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"\bREAL\b", "DOUBLE PRECISION", cleaned, flags=re.IGNORECASE)
+
+    # ALTER TABLE ADD COLUMN -> ADD COLUMN IF NOT EXISTS (evita abortar transação PG)
+    cleaned = re.sub(
+        r"\bADD\s+COLUMN\s+(?!IF\s+NOT\s+EXISTS\b)",
+        "ADD COLUMN IF NOT EXISTS ",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+
+    # INSERT OR IGNORE INTO ... -> INSERT INTO ... ON CONFLICT DO NOTHING
+    is_insert_or_ignore = bool(
+        re.match(r"^INSERT\s+OR\s+IGNORE\s+INTO\b", cleaned, flags=re.IGNORECASE)
+    )
+    if is_insert_or_ignore:
+        cleaned = re.sub(
+            r"^INSERT\s+OR\s+IGNORE\s+INTO\b",
+            "INSERT INTO",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        if not re.search(r"\bON\s+CONFLICT\b", cleaned, flags=re.IGNORECASE):
+            cleaned = cleaned.rstrip(";") + " ON CONFLICT DO NOTHING"
+
+    cleaned = _replace_qmarks_outside_quotes(cleaned)
+
+    wants_returning_id = False
+    if (
+        for_single_insert_returning
+        and re.match(r"^INSERT\s+INTO\b", cleaned, flags=re.IGNORECASE)
+        and not re.search(r"\bON\s+CONFLICT\b", cleaned, flags=re.IGNORECASE)
+        and not re.search(r"\bRETURNING\b", cleaned, flags=re.IGNORECASE)
+        and not re.match(r"^INSERT\s+INTO\s+settings\b", cleaned, flags=re.IGNORECASE)
+    ):
+        cleaned = cleaned.rstrip(";") + " RETURNING id"
+        wants_returning_id = True
+
+    return cleaned, wants_returning_id
+
+
+class _PgCursorWrapper:
+    """Wrapper compatível com sqlite3.Cursor para consultas no PostgreSQL (Neon)."""
+
+    def __init__(self, cur: Any) -> None:
+        self._cur = cur
+        self.lastrowid: int = 0
+        self._pending_row: Optional[Dict[str, Any]] = None
+
+    def execute(self, sql: str, params: Tuple[Any, ...] | List[Any] = ()) -> "_PgCursorWrapper":
+        pg_sql, wants_returning_id = _adapt_sql_for_pg(sql, for_single_insert_returning=True)
+        self._pending_row = None
+        self.lastrowid = 0
+        if not pg_sql:
+            return self
+        self._cur.execute(pg_sql, tuple(params) if params else None)
+        if wants_returning_id:
+            row = self._cur.fetchone()
+            if row and "id" in row:
+                self.lastrowid = int(row["id"])
+            self._pending_row = row
+        return self
+
+    def executemany(self, sql: str, seq_of_params: Iterable[Any]) -> "_PgCursorWrapper":
+        pg_sql, _ = _adapt_sql_for_pg(sql, for_single_insert_returning=False)
+        self._pending_row = None
+        self.lastrowid = 0
+        if pg_sql:
+            self._cur.executemany(pg_sql, list(seq_of_params))
+        return self
+
+    def executescript(self, script: str) -> "_PgCursorWrapper":
+        # Divide o script DDL por ';' respeitando strings entre aspas simples
+        statements: List[str] = []
+        buf: List[str] = []
+        in_single = False
+        i = 0
+        n = len(script)
+        while i < n:
+            ch = script[i]
+            if ch == "'":
+                if in_single and i + 1 < n and script[i + 1] == "'":
+                    buf.append("''")
+                    i += 2
+                    continue
+                in_single = not in_single
+                buf.append(ch)
+            elif ch == ";" and not in_single:
+                stmt = "".join(buf).strip()
+                if stmt:
+                    statements.append(stmt)
+                buf = []
+            else:
+                buf.append(ch)
+            i += 1
+        tail = "".join(buf).strip()
+        if tail:
+            statements.append(tail)
+
+        for stmt in statements:
+            self.execute(stmt)
+        return self
+
+    def fetchone(self) -> Optional[Dict[str, Any]]:
+        if self._pending_row is not None:
+            row = self._pending_row
+            self._pending_row = None
+            return row
+        return self._cur.fetchone()
+
+    def fetchall(self) -> List[Dict[str, Any]]:
+        return list(self._cur.fetchall())
+
+
+class _PgConnWrapper:
+    """Wrapper compatível com sqlite3.Connection para PostgreSQL (Neon)."""
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    def cursor(self) -> _PgCursorWrapper:
+        return _PgCursorWrapper(self._conn.cursor(row_factory=dict_row))
+
+    def execute(self, sql: str, params: Tuple[Any, ...] | List[Any] = ()) -> _PgCursorWrapper:
+        cur = self.cursor()
+        return cur.execute(sql, params)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
+    def close(self) -> None:
+        self._conn.close()
+
+
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def get_conn() -> sqlite3.Connection:
+def get_conn() -> Any:
+    db_url = _get_database_url()
+    if db_url and psycopg is not None:
+        raw_conn = psycopg.connect(db_url, row_factory=dict_row)
+        return _PgConnWrapper(raw_conn)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -25,7 +224,7 @@ def get_conn() -> sqlite3.Connection:
     return conn
 
 
-def row_to_dict(row: Optional[sqlite3.Row]) -> Optional[Dict[str, Any]]:
+def row_to_dict(row: Any) -> Optional[Dict[str, Any]]:
     if row is None:
         return None
     d = dict(row)
@@ -622,6 +821,15 @@ def init_db() -> None:
             seed_products,
         )
 
+    if is_postgres():
+        for tbl in ("copilot_threads", "niche_profiles", "products", "creative_jobs"):
+            try:
+                cur.execute(
+                    f"SELECT setval(pg_get_serial_sequence('{tbl}', 'id'), COALESCE((SELECT MAX(id) FROM {tbl}), 1))"
+                )
+            except Exception:
+                pass
+
     conn.commit()
     conn.close()
 
@@ -646,6 +854,15 @@ def update_settings(updates: Dict[str, str]) -> Dict[str, str]:
                 """,
                 (k, str(v).strip(), now),
             )
+    if is_postgres():
+        for tbl in ("copilot_threads", "niche_profiles", "products", "creative_jobs"):
+            try:
+                cur.execute(
+                    f"SELECT setval(pg_get_serial_sequence('{tbl}', 'id'), COALESCE((SELECT MAX(id) FROM {tbl}), 1))"
+                )
+            except Exception:
+                pass
+
     conn.commit()
     conn.close()
     return get_all_settings()
