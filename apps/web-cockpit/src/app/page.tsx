@@ -22,6 +22,8 @@ import {
   Moon,
   Package,
   Palette,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Plus,
   RefreshCw,
@@ -327,6 +329,7 @@ export default function AffiliateGuidedCockpit() {
   const [studioSubTab, setStudioSubTab] = useState<"flow" | "publish" | "extras">("flow");
   const [studioModalOpen, setStudioModalOpen] = useState<boolean>(false);
   const [rulesSubTab, setRulesSubTab] = useState<"rules" | "vault" | "simulator">("rules");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
 
   const openCopilotWithPrompt = useCallback((prompt: string) => {
     setQueuedCopilotPrompt(prompt);
@@ -1325,22 +1328,43 @@ export default function AffiliateGuidedCockpit() {
         </div>
       )}
 
-      {/* SIDEBAR FIXA ESTILO CRM (Desktop >= lg) */}
-      <aside className="hidden lg:flex lg:w-64 shrink-0 flex-col justify-between border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111622] p-4">
-        <div className="space-y-6">
-          <div className="px-2 pt-1">
-            <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-commerce-orange" />
-              <h1 className="text-base font-extrabold tracking-tight text-slate-900 dark:text-white">
-                Affiliate Factory
-              </h1>
-              <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-orange-100 dark:bg-orange-950/70 text-commerce-orange">
-                CRM
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-              Shopee Vídeo & ML Clips
-            </p>
+      {/* SIDEBAR FIXA ESTILO CRM (Desktop >= lg, retrátil para zoom) */}
+      <aside
+        className={`hidden lg:flex ${
+          sidebarCollapsed ? "lg:w-[76px] px-2.5" : "lg:w-64 px-4"
+        } py-4 shrink-0 flex-col justify-between border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111622] overflow-y-auto overflow-x-hidden transition-all duration-200`}
+      >
+        <div className="space-y-5">
+          <div className={`pt-1 flex items-center ${sidebarCollapsed ? "justify-center" : "justify-between px-2"}`}>
+            {!sidebarCollapsed && (
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full bg-commerce-orange shrink-0" />
+                  <h1 className="text-base font-extrabold tracking-tight text-slate-900 dark:text-white truncate">
+                    Affiliate Factory
+                  </h1>
+                  <span className="text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-orange-100 dark:bg-orange-950/70 text-commerce-orange">
+                    CRM
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  Shopee Vídeo &amp; ML Clips
+                </p>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((v) => !v)}
+              title={sidebarCollapsed ? "Expandir menu lateral" : "Recolher menu lateral"}
+              aria-label={sidebarCollapsed ? "Expandir menu lateral" : "Recolher menu lateral"}
+              className="press-feedback p-1.5 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:text-commerce-orange shrink-0"
+            >
+              {sidebarCollapsed ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
+            </button>
           </div>
 
           <nav aria-label="Menu principal" className="space-y-3">
@@ -1357,9 +1381,11 @@ export default function AffiliateGuidedCockpit() {
                 const groupItems = navItems.filter((i) => i.group === groupName);
                 return (
                   <div key={groupName} className="space-y-1">
-                    <div className="px-3 text-[10px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                      {groupName}
-                    </div>
+                    {!sidebarCollapsed && (
+                      <div className="px-3 text-[10px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-slate-500 truncate">
+                        {groupName}
+                      </div>
+                    )}
                     {groupItems.map((item) => {
                       const Icon = item.icon;
                       const active = station === item.id;
@@ -1369,7 +1395,9 @@ export default function AffiliateGuidedCockpit() {
                           type="button"
                           onClick={() => setStation(item.id)}
                           title={`${item.title} — ${item.subtitle}`}
-                          className={`press-feedback w-full text-left rounded-xl px-3 py-2 transition flex items-center gap-3 ${
+                          className={`press-feedback w-full text-left rounded-xl ${
+                            sidebarCollapsed ? "px-2 py-2 justify-center" : "px-3 py-2"
+                          } transition flex items-center gap-3 ${
                             active
                               ? "bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm"
                               : "text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70"
@@ -1384,20 +1412,22 @@ export default function AffiliateGuidedCockpit() {
                           >
                             <Icon className="w-4 h-4" />
                           </span>
-                          <div className="min-w-0 flex-1">
-                            <div className="text-xs font-bold truncate">
-                              {item.title}
+                          {!sidebarCollapsed && (
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-bold truncate">
+                                {item.title}
+                              </div>
+                              <div
+                                className={`text-[11px] truncate ${
+                                  active
+                                    ? "text-slate-300 dark:text-slate-600"
+                                    : "text-slate-500 dark:text-slate-400"
+                                }`}
+                              >
+                                {item.subtitle}
+                              </div>
                             </div>
-                            <div
-                              className={`text-[11px] truncate ${
-                                active
-                                  ? "text-slate-300 dark:text-slate-600"
-                                  : "text-slate-500 dark:text-slate-400"
-                              }`}
-                            >
-                              {item.subtitle}
-                            </div>
-                          </div>
+                          )}
                         </button>
                       );
                     })}
@@ -1410,38 +1440,42 @@ export default function AffiliateGuidedCockpit() {
 
         {/* Rodapé da Sidebar: Meta diária + Status + Tema */}
         <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
-          <div className="bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-3">
-            <div className="flex items-center justify-between text-[11px] font-semibold">
-              <span className="text-slate-600 dark:text-slate-400">
-                Meta de hoje
-              </span>
-              <span className="font-mono tabular-nums text-commerce-orange">
-                {dailyDone}/{dailyTarget}
-              </span>
+          {!sidebarCollapsed && (
+            <div className="bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-3">
+              <div className="flex items-center justify-between text-[11px] font-semibold">
+                <span className="text-slate-600 dark:text-slate-400">
+                  Meta de hoje
+                </span>
+                <span className="font-mono tabular-nums text-commerce-orange">
+                  {dailyDone}/{dailyTarget}
+                </span>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden mt-1.5">
+                <div
+                  className="h-full rounded-full goal-progress-sheen transition-all duration-500"
+                  style={{ width: `${Math.max(10, dailyPct)}%` }}
+                />
+              </div>
             </div>
-            <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden mt-1.5">
-              <div
-                className="h-full rounded-full goal-progress-sheen transition-all duration-500"
-                style={{ width: `${Math.max(10, dailyPct)}%` }}
-              />
-            </div>
-          </div>
+          )}
 
-          <div className="flex items-center justify-between gap-2">
-            <span
-              className={`flex-1 text-center text-[11px] font-semibold px-2.5 py-1.5 rounded-xl border ${
-                apiOnline
-                  ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60"
-                  : "bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/60"
-              }`}
-            >
+          <div className={`flex items-center ${sidebarCollapsed ? "flex-col gap-2" : "justify-between gap-2"}`}>
+            {!sidebarCollapsed && (
+              <span
+                className={`flex-1 text-center text-[11px] font-semibold px-2.5 py-1.5 rounded-xl border truncate ${
+                  apiOnline
+                    ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60"
+                    : "bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/60"
+                }`}
+              >
               {apiOnline ? "â— Motor ativo" : "â— Reconectando"}
-            </span>
+              </span>
+            )}
             <button
               type="button"
               onClick={toggleTheme}
               aria-label="Alternar entre tema claro e escuro"
-              className="press-feedback p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+              className="press-feedback p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 shrink-0"
               title={darkMode ? "Mudar para Modo Claro" : "Mudar para Modo Escuro"}
             >
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -1494,7 +1528,7 @@ export default function AffiliateGuidedCockpit() {
       {/* ÁREA DE TRABALHO PRINCIPAL */}
       <div className="flex-1 flex flex-col min-w-0 lg:overflow-hidden">
         {/* Topbar Fina de CRM */}
-        <div className="hidden lg:flex h-14 shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-[#111622]/90 backdrop-blur px-6 items-center justify-between gap-4">
+        <div className="hidden lg:flex min-h-14 py-2 shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-[#111622]/90 backdrop-blur px-6 flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <h2 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
               {activeNav.title}
@@ -1588,7 +1622,7 @@ export default function AffiliateGuidedCockpit() {
         )}
 
         {/* Conteúdo Principal */}
-        <main className="flex-1 min-h-0 w-full p-4 lg:p-6 overflow-y-auto">
+        <main className="flex-1 min-h-0 min-w-0 w-full p-4 lg:p-6 overflow-y-auto overflow-x-hidden">
         {initialLoading ? (
           <div className="space-y-6">
             <DotMatrixLoader label="Carregando calendário sazonal, tendências e seus vídeos..." />
