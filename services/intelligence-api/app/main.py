@@ -1491,7 +1491,7 @@ async def mcp_endpoint(request: Request, body: Dict[str, Any]) -> Dict[str, Any]
 @app.get("/api/mcp/info")
 def get_mcp_info() -> Dict[str, Any]:
     cfg = get_all_settings()
-    tok = str(cfg.get("mcp_access_token") or "")
+    tok = str(cfg.get("mcp_access_token") or os.environ.get("MCP_ACCESS_TOKEN") or "").strip()
     masked = f"••••{tok[-6:]}" if len(tok) > 6 else ("••••" if tok else "")
     return {"token_configured": bool(tok), "token_preview": masked}
 
