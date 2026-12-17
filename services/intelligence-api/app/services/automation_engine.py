@@ -5,8 +5,39 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 import httpx
+
+BRASILIA_TZ = ZoneInfo("America/Sao_Paulo")
+QUIET_WINDOW_START_HOUR = 8   # 08:00 BRT
+QUIET_WINDOW_END_HOUR = 22    # 22:00 BRT
+
+
+def is_within_business_window(dt_brt: Optional[datetime] = None) -> bool:
+    """Garante disparos automáticos apenas entre 08:00 e 22:00 (horário de Brasília)."""
+    now_brt = dt_brt or datetime.now(BRASILIA_TZ)
+    return QUIET_WINDOW_START_HOUR <= now_brt.hour < QUIET_WINDOW_END_HOUR
+
+
+def cleanup_old_media_files(max_keep_videos: int = 25, max_keep_stories: int = 40) -> int:
+    """Remove mídias antigas do disco para evitar estouro de armazenamento no plano gratuito."""
+    removed = 0
+    if not MEDIA_DIR.exists():
+        return 0
+    for ext, limit in ((".mp4", max_keep_videos), (".png", max_keep_stories), (".mp3", max_keep_videos)):
+        files = sorted(
+            [p for p in MEDIA_DIR.glob(f"*{ext}") if p.is_file()],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for old_file in files[limit:]:
+            try:
+                old_file.unlink()
+                removed += 1
+            except Exception:
+                pass
+    return removed
 
 from app.database import MEDIA_DIR, get_all_settings, get_conn, row_to_dict, utc_now_iso
 from app.services.story_generator import generate_story_asset
@@ -283,20 +314,26 @@ async def poll_telegram_links_once() -> Dict[str, Any]:
 async def run_scheduler_tick() -> None:
     """Ciclo leve executado a cada 60s no lifespan do FastAPI."""
     now_dt = datetime.now(timezone.utc)
+    now_brt = datetime.now(BRASILIA_TZ)
     now_iso = now_dt.isoformat()
-    today_date = now_dt.strftime("%Y-%m-%d")
-    hhmm = datetime.now().strftime("%H:%M")
+    today_date = now_brt.strftime("%Y-%m-%d")
+    hhmm = now_brt.strftime("%H:%M")
+    in_business_window = is_within_business_window(now_brt)
 
     conn = get_conn()
-    due_rows = conn.execute(
-        "SELECT id FROM scheduled_dispatches WHERE status = 'pending' AND scheduled_for <= ? LIMIT 10",
-        (now_iso,),
-    ).fetchall()
+    due_rows = (
+        conn.execute(
+            "SELECT id FROM scheduled_dispatches WHERE status = 'pending' AND scheduled_for <= ? LIMIT 10",
+            (now_iso,),
+        ).fetchall()
+        if in_business_window
+        else []
+    )
     routines = conn.execute(
         "SELECT id, cron_time, last_run_at FROM autopilot_routines WHERE is_active = 1"
     ).fetchall()
 
-    # Limpeza automática: cupons sem destaque/validade com +7 dias e envios com +48h
+    # Limpeza automática: cupons sem destaque/validade com +7 dias, envios com +48h e retenção de mídias
     cutoff_7d = (now_dt - timedelta(days=7)).isoformat()
     cutoff_48h = (now_dt - timedelta(hours=48)).isoformat()
     conn.execute(
@@ -310,10 +347,13 @@ async def run_scheduler_tick() -> None:
     conn.commit()
     conn.close()
 
+    cleanup_old_media_files()
+
     for r in due_rows:
         await execute_dispatch_item(int(r["id"]))
 
-    for rt in routines:
-        last_run = str(rt["last_run_at"] or "")
-        if str(rt["cron_time"] or "") == hhmm and not last_run.startswith(today_date):
-            await run_autopilot_routine(int(rt["id"]))
+    if in_business_window:
+        for rt in routines:
+            last_run = str(rt["last_run_at"] or "")
+            if str(rt["cron_time"] or "") == hhmm and not last_run.startswith(today_date):
+                await run_autopilot_routine(int(rt["id"]))

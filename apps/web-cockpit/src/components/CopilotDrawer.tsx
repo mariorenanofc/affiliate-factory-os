@@ -5,6 +5,8 @@ import {
   Bot,
   CheckCircle2,
   Hammer,
+  Mic,
+  MicOff,
   Plus,
   RotateCcw,
   Send,
@@ -13,6 +15,23 @@ import {
   Video,
   X,
 } from "lucide-react";
+
+interface SpeechRecognitionResultEventLike {
+  results: ArrayLike<ArrayLike<{ transcript: string }>>;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((event: SpeechRecognitionResultEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 import { apiFetch } from "../lib/api";
 import { extrairMensagemErro, formatarMoedaBRL } from "../lib/sanitization";
 
@@ -202,6 +221,8 @@ export function CopilotDrawer({
   const [inlineLinks, setInlineLinks] = useState<Record<number, string>>({});
   const [inlineImages, setInlineImages] = useState<Record<number, string>>({});
   const [errorMsg, setErrorMsg] = useState("");
+  const [listening, setListening] = useState<boolean>(false);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
   const persistThreadChoice = (tid: number | null) => {
@@ -296,6 +317,35 @@ export function CopilotDrawer({
     setLoading(true);
     setErrorMsg("");
     try {
+      const msgLow = (payload.message || "").toLowerCase();
+      const isJarvisCmd =
+        Boolean(payload.message) &&
+        !payload.selected_indices &&
+        (msgLow.includes("jarvis") ||
+          msgLow.includes("produtos de hoje") ||
+          msgLow.includes("gere os vídeos") ||
+          msgLow.includes("gerar vídeos") ||
+          msgLow.includes("enfileir"));
+
+      if (isJarvisCmd && payload.message) {
+        const jRes = await apiFetch<{
+          reply: string;
+          messages: CopilotMessage[];
+          refresh_needed: boolean;
+        }>("/api/copilot/jarvis", {
+          method: "POST",
+          body: JSON.stringify({
+            command: payload.message,
+            thread_id: activeThreadId || 1,
+          }),
+        });
+        setMessages(jRes.messages || []);
+        if (jRes.refresh_needed) {
+          await onSystemUpdated();
+        }
+        return;
+      }
+
       const res = await apiFetch<CopilotChatResponse>(
         "/api/copilot/chat",
         {
@@ -712,9 +762,9 @@ export function CopilotDrawer({
             <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
               <div className="flex flex-wrap gap-1.5">
                 {[
+                  "Jarvis: liste os 3 produtos e gere os vídeos",
                   "Me traz 5 produtos ideais pra hoje",
                   "Foca em casa e ferramentas >= 10%",
-                  "Evita brinquedos",
                 ].map((quick) => (
                   <button
                     key={quick}
@@ -738,11 +788,57 @@ export function CopilotDrawer({
                 }}
                 className="flex items-center gap-2"
               >
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => {
+                    if (listening && recognitionRef.current) {
+                      recognitionRef.current.stop();
+                      setListening(false);
+                      return;
+                    }
+                    const win = window as unknown as {
+                      SpeechRecognition?: SpeechRecognitionCtor;
+                      webkitSpeechRecognition?: SpeechRecognitionCtor;
+                    };
+                    const Ctor = win.SpeechRecognition || win.webkitSpeechRecognition;
+                    if (!Ctor) {
+                      setErrorMsg("Seu navegador não suporta comando de voz (use Chrome ou Edge).");
+                      return;
+                    }
+                    const rec = new Ctor();
+                    rec.lang = "pt-BR";
+                    rec.interimResults = false;
+                    rec.maxAlternatives = 1;
+                    rec.onresult = (ev) => {
+                      const transcript = ev.results[0]?.[0]?.transcript?.trim() || "";
+                      setListening(false);
+                      if (transcript) {
+                        setInputText("");
+                        void sendChat({ message: `Jarvis: ${transcript}` });
+                      }
+                    };
+                    rec.onerror = () => setListening(false);
+                    rec.onend = () => setListening(false);
+                    recognitionRef.current = rec;
+                    setListening(true);
+                    rec.start();
+                  }}
+                  title={listening ? "Parar gravação de voz" : "Falar comando com Jarvis (pt-BR)"}
+                  aria-label="Comando de voz Jarvis"
+                  className={`p-2.5 rounded-xl border transition ${
+                    listening
+                      ? "bg-red-600 text-white border-red-600"
+                      : "bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-commerce-orange"
+                  }`}
+                >
+                  {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                </button>
                 <input
                   type="text"
                   value={inputText}
                   onChange={(e) => setInputText(e.target.value)}
-                  placeholder="Peça produtos, escolha # ou mude regras..."
+                  placeholder={listening ? "Ouvindo você falar..." : "Fale ou digite um comando para o Jarvis..."}
                   className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-commerce-orange"
                 />
                 <button

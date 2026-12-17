@@ -172,6 +172,127 @@ def health_check() -> Dict[str, Any]:
     }
 
 
+@app.get("/api/system/capacity")
+def system_capacity() -> Dict[str, Any]:
+    from app.services.automation_engine import is_within_business_window
+    from app.services.render_queue import get_render_capacity_status
+
+    cap = get_render_capacity_status()
+    cap["business_window_active"] = is_within_business_window()
+    cap["business_window_label"] = "08:00–22:00 BRT"
+    return cap
+
+
+@app.post("/api/creatives/queue")
+async def enqueue_creatives_batch(payload: Dict[str, Any]) -> Dict[str, Any]:
+    from app.services.render_queue import enqueue_product_video_renders, get_render_capacity_status
+
+    raw_ids = payload.get("product_ids") or []
+    ids = [int(x) for x in raw_ids if str(x).isdigit()]
+    if not ids:
+        raise HTTPException(status_code=400, detail="Informe ao menos 1 produto para enfileirar.")
+    enqueued = enqueue_product_video_renders(ids)
+    return {"ok": True, "enqueued": enqueued, "capacity": get_render_capacity_status()}
+
+
+@app.post("/api/copilot/jarvis")
+async def copilot_jarvis_command(payload: Dict[str, Any]) -> Dict[str, Any]:
+    from app.services.automation_engine import is_within_business_window
+    from app.services.render_queue import enqueue_product_video_renders, get_render_capacity_status
+
+    cmd = sanitizar_texto_livre(str(payload.get("command") or ""), 400)
+    thread_id = int(payload.get("thread_id") or 1)
+    if not cmd:
+        raise HTTPException(status_code=400, detail="Envie um comando para o Jarvis.")
+
+    low = cmd.lower()
+    conn = get_conn()
+    prods = [
+        row_to_dict(r)
+        for r in conn.execute(
+            "SELECT * FROM products ORDER BY id DESC LIMIT 5"
+        ).fetchall()
+    ]
+    pending_scheds = [
+        row_to_dict(r)
+        for r in conn.execute(
+            "SELECT * FROM scheduled_dispatches WHERE status = 'pending' ORDER BY id DESC LIMIT 5"
+        ).fetchall()
+    ]
+    now = utc_now_iso()
+    parts: List[str] = []
+    refresh_needed = False
+
+    if prods:
+        top3 = prods[:3]
+        lista = "\n".join(
+            f"• #{p['id']} {p['title'][:55]} — R$ {float(p['price'] or 0):.2f} ({float(p['commission_rate'] or 0):.0f}%)"
+            for p in top3
+            if p
+        )
+        parts.append(f"📦 Produtos recentes disponíveis:\n{lista}")
+    else:
+        parts.append("📦 Nenhum produto cadastrado ainda. Busque ofertas em 'Ofertas em Alta' ou capture pela extensão.")
+
+    if pending_scheds:
+        parts.append(f"⏰ Agendamentos pendentes na fila: {len(pending_scheds)} item(ns).")
+
+    wants_video = any(k in low for k in ("vídeo", "video", "gere", "gerar", "crie", "criar", "narração", "narracao"))
+    if wants_video and prods:
+        target_ids = [int(p["id"]) for p in prods[:3] if p]
+        enqueued = enqueue_product_video_renders(target_ids)
+        if enqueued:
+            refresh_needed = True
+            parts.append(
+                f"🎬 Enfileirei {len(enqueued)} vídeo(s) para renderização sequencial (1 por vez para preservar o servidor). Assim que ficarem prontos aparecem em Estúdio & Vídeos."
+            )
+
+    wants_dispatch = any(k in low for k in ("telegram", "publicar", "disparar", "agendar", "grupo"))
+    if wants_dispatch and prods:
+        for p in prods[:3]:
+            if not p:
+                continue
+            msg_txt = f"🔥 {p['title']}\n💸 Por R$ {float(p['price'] or 0):.2f}\n👉 {p.get('affiliate_url') or p.get('original_url') or ''}"
+            conn.execute(
+                """
+                INSERT INTO scheduled_dispatches (profile_id, product_id, channel, target_group, payload_text, media_url, scheduled_for, status, created_at)
+                VALUES (1, ?, 'telegram', '', ?, '', ?, 'pending', ?)
+                """,
+                (p["id"], msg_txt, now, now),
+            )
+        conn.commit()
+        refresh_needed = True
+        win_msg = (
+            "dentro da janela ativa (08:00–22:00 BRT) e sairão no próximo ciclo."
+            if is_within_business_window()
+            else "aguardando o próximo horário comercial (08:00 BRT) para não disparar de madrugada."
+        )
+        parts.append(f"📨 Agendei no Telegram os 3 itens — {win_msg}")
+
+    cap = get_render_capacity_status()
+    parts.append(f"⚙️ Motor: {cap['message']}")
+    reply_text = "\n\n".join(parts)
+
+    conn.execute(
+        "INSERT INTO copilot_messages (thread_id, role, content, created_at) VALUES (?, 'user', ?, ?)",
+        (thread_id, cmd, now),
+    )
+    conn.execute(
+        "INSERT INTO copilot_messages (thread_id, role, content, created_at) VALUES (?, 'assistant', ?, ?)",
+        (thread_id, reply_text, now),
+    )
+    conn.commit()
+    msgs = [
+        row_to_dict(r)
+        for r in conn.execute(
+            "SELECT * FROM copilot_messages WHERE thread_id = ? ORDER BY id ASC",
+            (thread_id,),
+        ).fetchall()
+    ]
+    conn.close()
+    return {"reply": reply_text, "messages": msgs, "refresh_needed": refresh_needed}
+
+
 @app.get("/api/dashboard/summary")
 def dashboard_summary() -> Dict[str, Any]:
     conn = get_conn()
