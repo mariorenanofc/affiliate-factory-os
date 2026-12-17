@@ -44,7 +44,7 @@ interface SectionCardProps {
 export function SectionCard({ children, className = "" }: SectionCardProps) {
   return (
     <section
-      className={`bg-white dark:bg-[#11141c] border border-slate-200/80 dark:border-white/[0.08] rounded-2xl p-5 sm:p-6 transition-colors duration-150 ${className}`}
+      className={`bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 sm:p-6 transition-colors duration-150 ${className}`}
     >
       {children}
     </section>
@@ -76,7 +76,7 @@ export function PaginationBar({
   return (
     <nav
       aria-label="Paginação"
-      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#11141c] px-4 py-2.5 text-xs"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--card)] px-4 py-2.5 text-xs"
     >
       <span className="text-slate-600 dark:text-slate-400 tabular-nums">
         Exibindo <strong className="font-medium text-slate-900 dark:text-white">{startIdx}–{endIdx}</strong> de{" "}

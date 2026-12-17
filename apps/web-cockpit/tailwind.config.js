@@ -5,12 +5,18 @@ module.exports = {
   theme: {
     extend: {
       fontFamily: {
-        sans: ["var(--font-jakarta)", "system-ui", "sans-serif"],
+        sans: ["var(--font-geist)", "var(--font-jakarta)", "system-ui", "sans-serif"],
         mono: ["var(--font-mono)", "monospace"],
       },
       colors: {
+        background: "var(--background)",
+        foreground: "var(--foreground)",
+        card: "var(--card)",
+        border: "var(--border)",
+        sidebar: "var(--sidebar)",
+        primary: "var(--primary)",
         commerce: {
-          orange: "#ea580c",
+          orange: "rgb(var(--primary-rgb) / <alpha-value>)",
           emerald: "#047857",
         },
       },
