@@ -1691,7 +1691,7 @@ export default function AffiliateGuidedCockpit() {
             {station === "ideas" && (
               <div className="space-y-6 animate-ease-out-enter">
                 {/* Piloto Automático do Dia (Garimpo + Vídeos Modelo 1-Clique) */}
-                <section className="bg-gradient-to-br from-orange-50 via-white to-amber-50/40 dark:from-[#171F2E] dark:via-[#131A27] dark:to-[#181B24] border border-orange-200 dark:border-orange-900/50 rounded-2xl p-5 shadow-sm space-y-4">
+                <section className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-commerce-orange">
@@ -1973,7 +1973,7 @@ export default function AffiliateGuidedCockpit() {
                 {/* Comparativo Sazonal: Hoje vs Daqui a 35 Dias */}
                 {curWave && predWave && (
                   <section className="grid md:grid-cols-2 gap-5">
-                    <div className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
+                    <div className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6">
                       <span className="text-xs font-bold text-slate-600 dark:text-slate-400">
                         Vendendo agora em {curWave.month_name} ({curWave.double_date})
                       </span>
@@ -1993,9 +1993,9 @@ export default function AffiliateGuidedCockpit() {
                       </ul>
                     </div>
 
-                    <div className="bg-white dark:bg-[#131A27] border-2 border-emerald-600/30 dark:border-emerald-500/30 rounded-2xl p-6">
-                      <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                        Antecipação inteligente (+35 dias: {predWave.month_name})
+                    <div className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6">
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                        Antecipação (+35 dias: {predWave.month_name})
                       </span>
                       <h3 className="text-lg font-bold text-slate-900 dark:text-white mt-1">
                         {predWave.wave_title}
@@ -2022,7 +2022,7 @@ export default function AffiliateGuidedCockpit() {
                 {/* Hypes Cross-Marketplace: TikTok Shop & Shorts -> Shopee */}
                 {radar?.cross_marketplace_hypes &&
                   radar.cross_marketplace_hypes.length > 0 && (
-                    <section className="bg-white dark:bg-[#131A27] border border-orange-200 dark:border-orange-900/50 rounded-2xl p-6 space-y-4">
+                    <section className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-4">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                         <div>
                           <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
@@ -2404,7 +2404,7 @@ export default function AffiliateGuidedCockpit() {
                   </div>
                 )}
                 {/* Barra de Filtros CRM Limpa + Gaveta Retrátil */}
-                <div className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-sm space-y-3">
+                <div className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-4 shadow-xs space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2.5">
                     <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
                       <div className="relative flex-1 min-w-[180px] max-w-xs">

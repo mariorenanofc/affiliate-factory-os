@@ -272,28 +272,28 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({
   return (
     <div className="space-y-6 animate-ease-out-enter">
       {/* Situação atual em uma frase clara */}
-      <section className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-sm">
+      <section className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-5 sm:p-6 shadow-xs">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
           <div className="max-w-2xl">
-            <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+            <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
               {status.can_start
                 ? status.mode === "completo"
                   ? "Tudo configurado. Você está no modo completo."
                   : "Você já pode começar, no modo manual."
                 : "Antes de começar, falta pouco."}
             </h2>
-            <p className="text-sm sm:text-base text-slate-600 dark:text-slate-400 mt-2 leading-relaxed">
+            <p className="text-sm text-slate-600 dark:text-slate-400 mt-1.5 leading-relaxed">
               {status.can_start
-                ? "No modo manual você cola o link do produto e digita a comissão que aparece no painel da Shopee. As chaves abaixo são opcionais e deixam o sistema mais automático."
-                : `Para receber comissão você precisa de: ${status.required_pending.join(", ")}. Siga o passo a passo logo abaixo.`}
+                ? "No modo manual você cola o link do produto e informa a comissão. As chaves abaixo automatizam a busca e a geração."
+                : `Para receber comissão você precisa de: ${status.required_pending.join(", ")}. Siga os passos abaixo.`}
             </p>
           </div>
 
           <div className="shrink-0 min-w-[200px]">
-            <div className="flex justify-between text-xs font-semibold mb-1.5">
-              <span>Itens prontos</span>
+            <div className="flex justify-between text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+              <span>Progresso</span>
               <span className="font-mono tabular-nums">
-                {ready} de {total}
+                {ready}/{total}
               </span>
             </div>
             <div className="h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
@@ -305,14 +305,19 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({
           </div>
         </div>
 
-        {/* Como o dia a dia funciona, em 4 linhas */}
-        <div className="mt-6 pt-5 border-t border-slate-100 dark:border-slate-800">
-          <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-2">
-            Como funciona o seu dia a dia aqui
+        {/* Fluxo diário em cards visuais curtos */}
+        <div className="mt-5 pt-5 border-t border-slate-100 dark:border-slate-800/80">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3">
+            Fluxo diário recomendado
           </h3>
-          <ol className="space-y-1.5 text-sm text-slate-700 dark:text-slate-300">
+          <ol className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
             {status.daily_flow.map((line, idx) => (
-              <li key={idx}>{line}</li>
+              <li
+                key={idx}
+                className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 px-3 py-2.5 text-xs text-slate-700 dark:text-slate-300 leading-snug"
+              >
+                {line}
+              </li>
             ))}
           </ol>
         </div>
@@ -345,7 +350,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({
           <button
             type="button"
             onClick={() => setShowCompleted((prev) => !prev)}
-            className="press-feedback inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#131A27] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="press-feedback inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#111827] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
           >
             {showCompleted ? (
               <>
@@ -369,7 +374,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({
           return (
             <article
               key={item.id}
-              className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden"
+              className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl overflow-hidden transition-colors hover:border-slate-300 dark:hover:border-slate-700"
             >
               <button
                 type="button"
