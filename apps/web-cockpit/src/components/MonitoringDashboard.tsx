@@ -299,7 +299,7 @@ export function MonitoringDashboard({
   return (
     <div className="space-y-6 animate-ease-out-enter">
       {/* Cabeçalho + Ação Copiloto */}
-      <section className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl px-5 py-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <section className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl px-5 py-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
             <BarChart3 className="w-5 h-5 text-commerce-orange" />
@@ -325,7 +325,7 @@ export function MonitoringDashboard({
 
       {/* Bloco 1: KPIs Principais com Contador e Média de Views */}
       <section className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-1">
+        <div className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-5 space-y-1">
           <div className="text-xs font-bold text-slate-500 flex items-center justify-between">
             <span>Contador Geral de Views</span>
             <Eye className="w-4 h-4 text-commerce-orange" />
@@ -340,7 +340,7 @@ export function MonitoringDashboard({
           </div>
         </div>
 
-        <div className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-1">
+        <div className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-5 space-y-1">
           <div className="text-xs font-bold text-slate-500 flex items-center justify-between">
             <span>Gerados vs. Publicados</span>
             <Video className="w-4 h-4 text-sky-500" />
@@ -353,7 +353,7 @@ export function MonitoringDashboard({
           </div>
         </div>
 
-        <div className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-1">
+        <div className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-5 space-y-1">
           <div className="text-xs font-bold text-slate-500 flex items-center justify-between">
             <span>Vendas &amp; Comissão</span>
             <TrendingUp className="w-4 h-4 text-emerald-500" />
@@ -399,7 +399,7 @@ export function MonitoringDashboard({
 
       {/* Bloco 2: Regra 80/20 & Comparativo por Motor */}
       <section className="grid lg:grid-cols-2 gap-5">
-        <div className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+        <div className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
               <Layers className="w-4 h-4 text-commerce-orange" />
@@ -433,7 +433,7 @@ export function MonitoringDashboard({
           )}
         </div>
 
-        <div className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
+        <div className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-5 space-y-3">
           <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
             Média de Views por Motor de Vídeo
           </h3>
@@ -469,7 +469,7 @@ export function MonitoringDashboard({
       </section>
 
       {/* Bloco 2.5: Gráfico de Evolução Histórica de Contadores */}
-      <section className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+      <section className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-5 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
@@ -575,7 +575,7 @@ export function MonitoringDashboard({
       </section>
 
       {/* Bloco 3: Tabela de Controle de Publicações */}
-      <section className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+      <section className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-5 space-y-4">
         <form
           onSubmit={(e) => void handleRegisterExternal(e)}
           className="rounded-xl border border-dashed border-orange-300 dark:border-orange-900/60 bg-orange-50/40 dark:bg-orange-950/10 p-3.5 flex flex-col lg:flex-row lg:items-end gap-3"

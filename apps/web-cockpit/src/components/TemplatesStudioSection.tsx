@@ -326,7 +326,7 @@ export function TemplatesStudioSection({ onNotify }: TemplatesStudioSectionProps
   return (
     <div className="space-y-5 animate-ease-out-enter">
       {/* Navegação por Sub-abas */}
-      <div className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-2 shadow-xs flex flex-wrap items-center gap-1.5">
+      <div className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-2 shadow-xs flex flex-wrap items-center gap-1.5">
         {(
           [
             {

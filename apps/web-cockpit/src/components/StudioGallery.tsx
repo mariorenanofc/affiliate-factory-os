@@ -61,7 +61,7 @@ export function StudioGallery({
   return (
     <div className="space-y-4 animate-ease-out-enter">
       {/* Barra Superior + Filtros */}
-      <div className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm space-y-3">
+      <div className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-4 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
@@ -199,7 +199,7 @@ export function StudioGallery({
 
       {/* Grade Limpa de Cards */}
       {filteredCreatives.length === 0 ? (
-        <div className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-3xl p-8 text-center space-y-3">
+        <div className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-8 text-center space-y-3">
           <p className="text-sm text-slate-600 dark:text-slate-400">
             {creatives.length === 0
               ? 'Você ainda não gerou vídeos. Escolha um produto na aba Produtos e clique em "Gerar Vídeo".'
@@ -229,7 +229,7 @@ export function StudioGallery({
             <div
               key={job.id}
               onClick={() => onSelectCreative(job)}
-              className="hover-lift group cursor-pointer bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 hover:border-commerce-orange/60 rounded-2xl p-3 flex flex-col justify-between gap-3 shadow-sm transition"
+              className="hover-lift group cursor-pointer bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 hover:border-commerce-orange/60 rounded-2xl p-3 flex flex-col justify-between gap-3 shadow-xs transition"
             >
               <div className="space-y-2.5">
                 <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-900">

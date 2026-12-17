@@ -96,7 +96,7 @@ export function ProductWorkspaceModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-3xl max-h-[90vh] bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full max-w-3xl max-h-[90vh] bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
         {/* Cabeçalho encapsulado */}
         <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">

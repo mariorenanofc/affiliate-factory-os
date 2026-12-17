@@ -124,7 +124,7 @@ export function StudioWorkspaceModal({
       onClick={onClose}
     >
       <div
-        className="bg-white dark:bg-[#131A27] border border-slate-200 dark:border-slate-700 rounded-3xl w-full max-w-6xl max-h-[92vh] overflow-hidden shadow-2xl flex flex-col"
+        className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl w-full max-w-6xl max-h-[92vh] overflow-hidden shadow-2xl flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Cabeçalho do Card Flutuante */}
