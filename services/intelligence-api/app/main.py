@@ -1466,6 +1466,23 @@ async def poll_telegram_now() -> Dict[str, Any]:
     return await poll_telegram_links_once()
 
 
+def _extract_provided_token(request: Request) -> str:
+    auth_header = request.headers.get("authorization", "")
+    raw = (
+        auth_header.removeprefix("Bearer ").strip()
+        if auth_header.lower().startswith("bearer ")
+        else request.query_params.get("token", "").strip()
+    )
+    if "token=" in raw:
+        from urllib.parse import parse_qs, urlparse
+
+        parsed = urlparse(raw)
+        qs_tok = parse_qs(parsed.query).get("token", [])
+        if qs_tok and qs_tok[0].strip():
+            return qs_tok[0].strip()
+    return raw
+
+
 def _get_valid_mcp_tokens() -> set[str]:
     cfg = get_all_settings()
     tokens: set[str] = set()
@@ -1485,13 +1502,7 @@ async def mcp_endpoint(request: Request, body: Dict[str, Any]) -> Dict[str, Any]
     client_host = request.client.host if request.client else ""
     is_local = client_host in {"127.0.0.1", "::1", "localhost"}
 
-    auth_header = request.headers.get("authorization", "")
-    query_token = request.query_params.get("token", "")
-    provided = (
-        auth_header.removeprefix("Bearer ").strip()
-        if auth_header.lower().startswith("bearer ")
-        else query_token.strip()
-    )
+    provided = _extract_provided_token(request)
     if not is_local and valid_tokens and provided not in valid_tokens:
         raise HTTPException(status_code=401, detail="Token MCP inválido ou ausente.")
 
@@ -1520,12 +1531,7 @@ def _require_admin_token_if_remote(request: Request) -> None:
     if client_host in {"127.0.0.1", "::1", "localhost"}:
         return
     valid_tokens = _get_valid_mcp_tokens()
-    auth_header = request.headers.get("authorization", "")
-    provided = (
-        auth_header.removeprefix("Bearer ").strip()
-        if auth_header.lower().startswith("bearer ")
-        else request.query_params.get("token", "").strip()
-    )
+    provided = _extract_provided_token(request)
     if valid_tokens and provided not in valid_tokens:
         raise HTTPException(
             status_code=401,
