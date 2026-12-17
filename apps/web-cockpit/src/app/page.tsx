@@ -1331,11 +1331,11 @@ export default function AffiliateGuidedCockpit() {
 
       {/* SIDEBAR FIXA ESTILO CRM (Desktop >= lg, retrátil para zoom) */}
       <aside
-        className={`hidden lg:flex ${
-          sidebarCollapsed ? "lg:w-[76px] px-2.5" : "lg:w-64 px-4"
-        } py-4 shrink-0 flex-col justify-between border-r border-[var(--sidebar-border)] bg-[var(--sidebar)] overflow-y-auto overflow-x-hidden transition-all duration-200`}
+        className={`sidebar-scroll hidden lg:flex ${
+          sidebarCollapsed ? "lg:w-[76px] px-2.5" : "lg:w-64 px-3.5"
+        } py-3.5 shrink-0 flex-col justify-between border-r border-[var(--sidebar-border)] bg-[var(--sidebar)] overflow-y-auto overflow-x-hidden transition-[width] duration-200`}
       >
-        <div className="space-y-5">
+        <div className="space-y-4">
           <div className={`pt-1 flex items-center ${sidebarCollapsed ? "justify-center" : "justify-between px-2"}`}>
             {!sidebarCollapsed && (
               <div className="min-w-0">
@@ -1368,7 +1368,7 @@ export default function AffiliateGuidedCockpit() {
             </button>
           </div>
 
-          <nav aria-label="Menu principal" className="space-y-3">
+          <nav aria-label="Menu principal" className="space-y-2.5">
             {(
               [
                 "INÍCIO",
@@ -1397,8 +1397,8 @@ export default function AffiliateGuidedCockpit() {
                           onClick={() => setStation(item.id)}
                           title={`${item.title} — ${item.subtitle}`}
                           className={`press-feedback w-full text-left rounded-xl ${
-                            sidebarCollapsed ? "px-2 py-2 justify-center" : "px-3 py-2"
-                          } transition flex items-center gap-3 ${
+                            sidebarCollapsed ? "px-2 py-1.5 justify-center" : "px-2.5 py-1.5"
+                          } transition-colors flex items-center gap-2.5 ${
                             active
                               ? "bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-sm"
                               : "text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70"
@@ -1623,7 +1623,7 @@ export default function AffiliateGuidedCockpit() {
         )}
 
         {/* Conteúdo Principal */}
-        <main className="flex-1 min-h-0 min-w-0 w-full p-4 lg:p-6 overflow-y-auto overflow-x-hidden">
+        <main className="sidebar-scroll flex-1 min-h-0 min-w-0 w-full p-4 lg:p-6 overflow-y-auto overflow-x-hidden">
         {initialLoading ? (
           <div className="space-y-6">
             <DotMatrixLoader label="Carregando calendário sazonal, tendências e seus vídeos..." />
