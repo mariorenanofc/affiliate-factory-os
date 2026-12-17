@@ -908,6 +908,30 @@ def plan_jarvis_action(
     except Exception:
         pass
 
+    # Fallback gratuito com raciocínio real via Groq (Llama 3.3 70B)
+    from app.services.llm_router import call_groq_chat, parse_json_safe
+
+    groq_prompt = (
+        "Você é o Jarvis, assistente operacional do Affiliate Factory OS.\n"
+        "REGRAS RÍGIDAS:\n"
+        "1. Use EXCLUSIVAMENTE os dados reais deste snapshot do banco.\n"
+        "2. NUNCA invente produtos, IDs, preços ou links.\n"
+        "3. Retorne JSON válido com chaves: actions (array de strings entre: list_products, queue_videos, schedule_telegram, status_only), product_ids (array de inteiros existentes em snapshot.products), reply (string curta e natural em português).\n\n"
+        f"COMANDO DO USUÁRIO: {command}\n\n"
+        f"SNAPSHOT REAL DO BANCO:\n{json.dumps(db_snapshot, ensure_ascii=False)}"
+    )
+    groq_raw = call_groq_chat(groq_prompt, json_mode=True, temperature=0.1)
+    groq_parsed = parse_json_safe(groq_raw)
+    if groq_parsed:
+        allowed_actions = {"list_products", "queue_videos", "schedule_telegram", "status_only"}
+        actions = [a for a in (groq_parsed.get("actions") or []) if a in allowed_actions]
+        pids = [int(pid) for pid in (groq_parsed.get("product_ids") or []) if int(pid) in valid_product_ids]
+        return {
+            "actions": actions or fallback_actions,
+            "product_ids": pids[:3],
+            "reply": str(groq_parsed.get("reply") or "").strip(),
+        }
+
     return {
         "actions": fallback_actions,
         "product_ids": fallback_ids,
@@ -1060,6 +1084,30 @@ def plan_jarvis_action(
                 continue
     except Exception:
         pass
+
+    # Fallback gratuito com raciocínio real via Groq (Llama 3.3 70B)
+    from app.services.llm_router import call_groq_chat, parse_json_safe
+
+    groq_prompt = (
+        "Você é o Jarvis, assistente operacional do Affiliate Factory OS.\n"
+        "REGRAS RÍGIDAS:\n"
+        "1. Use EXCLUSIVAMENTE os dados reais deste snapshot do banco.\n"
+        "2. NUNCA invente produtos, IDs, preços ou links.\n"
+        "3. Retorne JSON válido com chaves: actions (array de strings entre: list_products, queue_videos, schedule_telegram, status_only), product_ids (array de inteiros existentes em snapshot.products), reply (string curta e natural em português).\n\n"
+        f"COMANDO DO USUÁRIO: {command}\n\n"
+        f"SNAPSHOT REAL DO BANCO:\n{json.dumps(db_snapshot, ensure_ascii=False)}"
+    )
+    groq_raw = call_groq_chat(groq_prompt, json_mode=True, temperature=0.1)
+    groq_parsed = parse_json_safe(groq_raw)
+    if groq_parsed:
+        allowed_actions = {"list_products", "queue_videos", "schedule_telegram", "status_only"}
+        actions = [a for a in (groq_parsed.get("actions") or []) if a in allowed_actions]
+        pids = [int(pid) for pid in (groq_parsed.get("product_ids") or []) if int(pid) in valid_product_ids]
+        return {
+            "actions": actions or fallback_actions,
+            "product_ids": pids[:3],
+            "reply": str(groq_parsed.get("reply") or "").strip(),
+        }
 
     return {
         "actions": fallback_actions,

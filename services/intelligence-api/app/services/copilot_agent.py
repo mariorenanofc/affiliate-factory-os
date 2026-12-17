@@ -445,6 +445,20 @@ def _generate_llm_product_ideas(
                         return parsed["ideas"]
             except Exception:
                 continue
+
+    # Fallback gratuito via Groq (Llama 3.3 70B) quando Gemini retornar 402/indisponível
+    from app.services.llm_router import call_groq_chat, parse_json_safe
+
+    groq_ideas_prompt = (
+        f"Você é um pesquisador de produtos Shopee Brasil.\n"
+        f"Gere JSON {{\"ideas\": [...]}} com 4 ideias reais de produtos de alta conversão para o nicho {memory.get('preferred_niches')}.\n"
+        f"Foco: {focus_query or 'variados de casa, cozinha, limpeza ou ferramentas'}.\n"
+        f"Evite repetir: {excluded_titles[:10]}.\n"
+        "Cada item deve ter: title (string), category (string), price (number), commission_rate (number), in_vitrine (boolean), why (string)."
+    )
+    groq_parsed = parse_json_safe(call_groq_chat(groq_ideas_prompt, json_mode=True, temperature=0.4))
+    if groq_parsed and isinstance(groq_parsed.get("ideas"), list):
+        return groq_parsed["ideas"]
     return []
 
 
@@ -1009,6 +1023,26 @@ def interpret_copilot_intent(
                     return parsed
             except Exception:
                 continue
+
+    # Fallback gratuito via Groq (Llama 3.3 70B) antes de cair no regex estático
+    from app.services.llm_router import call_groq_chat, parse_json_safe
+
+    groq_intent_prompt = (
+        f"{sys_msg}\n\n{prompt}\n\n"
+        "Retorne JSON válido com as chaves: intent (discover_products | select_products | update_preferences | general_advice), "
+        "focus_query (string), selected_indices (array de inteiros), preference_updates (objeto), assistant_reply (string)."
+    )
+    groq_parsed = parse_json_safe(call_groq_chat(groq_intent_prompt, json_mode=True, temperature=0.2))
+    if groq_parsed and groq_parsed.get("intent"):
+        groq_parsed.setdefault("focus_query", "")
+        groq_parsed.setdefault("selected_indices", [])
+        groq_parsed.setdefault("preference_updates", {})
+        groq_parsed.setdefault("assistant_reply", "")
+        if groq_parsed.get("intent") == "general_advice" and not str(groq_parsed.get("assistant_reply", "")).strip():
+            groq_parsed["assistant_reply"] = _build_local_contextual_reply(
+                user_message, memory, existing_products, creatives_list, cfg_snapshot
+            )
+        return groq_parsed
 
     if fallback_res.get("intent") == "general_advice" and not fallback_res.get("assistant_reply"):
         fallback_res["assistant_reply"] = _build_local_contextual_reply(

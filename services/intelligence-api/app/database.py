@@ -856,6 +856,7 @@ def get_all_settings() -> Dict[str, str]:
     result = {r["key"]: r["value"] for r in rows}
     env_fallbacks = {
         "gemini_api_key": "GEMINI_API_KEY",
+        "groq_api_key": "GROQ_API_KEY",
         "shopee_app_id": "SHOPEE_APP_ID",
         "shopee_app_secret": "SHOPEE_APP_SECRET",
         "meli_access_token": "MELI_ACCESS_TOKEN",
