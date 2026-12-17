@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 
@@ -317,6 +317,44 @@ async def copilot_jarvis_command(payload: Dict[str, Any]) -> Dict[str, Any]:
     ]
     conn.close()
     return {"reply": reply_text, "messages": msgs, "refresh_needed": refresh_needed}
+
+
+@app.post("/api/copilot/tts")
+async def copilot_neural_tts(payload: Dict[str, Any]) -> Response:
+    import edge_tts
+
+    raw_text = str(payload.get("text") or "").strip()
+    voice_key = str(payload.get("voice") or "Charon").strip()
+    clean = re.sub(r"https?://\S+", "", raw_text)
+    clean = re.sub(r"[*_`#•📦⏰🎬📨⚙️🔥💸👉]+", " ", clean)
+    clean = re.sub(r"\s+", " ", clean).strip()[:750]
+    if not clean:
+        raise HTTPException(status_code=400, detail="Texto vazio para leitura.")
+
+    voice_map: Dict[str, tuple[str, str, str]] = {
+        "Charon": ("pt-BR-AntonioNeural", "+4%", "-4Hz"),
+        "Fenrir": ("pt-BR-AntonioNeural", "+8%", "-8Hz"),
+        "Orus": ("pt-BR-AntonioNeural", "+0%", "-2Hz"),
+        "Puck": ("pt-BR-AntonioNeural", "+10%", "+2Hz"),
+        "Aoede": ("pt-BR-FranciscaNeural", "+4%", "+0Hz"),
+        "Kore": ("pt-BR-FranciscaNeural", "+6%", "+2Hz"),
+        "Leda": ("pt-BR-FranciscaNeural", "+2%", "-2Hz"),
+        "Zephyr": ("pt-BR-FranciscaNeural", "+8%", "+4Hz"),
+    }
+    voice_id, rate, pitch = voice_map.get(voice_key, ("pt-BR-AntonioNeural", "+4%", "-4Hz"))
+
+    try:
+        comm = edge_tts.Communicate(clean, voice_id, rate=rate, pitch=pitch)
+        chunks: List[bytes] = []
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio" and chunk.get("data"):
+                chunks.append(chunk["data"])
+        audio_bytes = b"".join(chunks)
+        if not audio_bytes:
+            raise RuntimeError("Áudio vazio retornado pelo sintetizador.")
+        return Response(content=audio_bytes, media_type="audio/mpeg")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Falha ao gerar voz neural: {exc}")
 
 
 @app.get("/api/dashboard/summary")

@@ -42,7 +42,7 @@ interface SpeechRecognitionLike {
 }
 
 type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
-import { apiFetch } from "../lib/api";
+import { apiFetch, API_BASE } from "../lib/api";
 import { extrairMensagemErro, formatarMoedaBRL } from "../lib/sanitization";
 
 interface CopilotCandidate {
@@ -234,6 +234,13 @@ export function CopilotDrawer({
   const [listening, setListening] = useState<boolean>(false);
   const [voiceBars, setVoiceBars] = useState<[number, number, number]>([5, 9, 5]);
   const [voiceReplyEnabled, setVoiceReplyEnabled] = useState<boolean>(true);
+  const [voicePersona, setVoicePersona] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem("jarvis_voice_persona") || "Charon";
+    } catch {
+      return "Charon";
+    }
+  });
   const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const silenceTimerRef = useRef<number | null>(null);
@@ -241,39 +248,91 @@ export function CopilotDrawer({
   const audioStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const rafRef = useRef<number | null>(null);
+  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const activeAudioUrlRef = useRef<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
   const stopSpeech = () => {
+    if (activeAudioRef.current) {
+      try {
+        activeAudioRef.current.pause();
+        activeAudioRef.current.currentTime = 0;
+      } catch {
+        // ignore
+      }
+      activeAudioRef.current = null;
+    }
+    if (activeAudioUrlRef.current) {
+      URL.revokeObjectURL(activeAudioUrlRef.current);
+      activeAudioUrlRef.current = null;
+    }
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
     setIsSpeaking(false);
   };
 
-  const speakReply = (rawText: string) => {
-    if (!voiceReplyEnabled || typeof window === "undefined" || !("speechSynthesis" in window)) {
-      return;
+  const playVoiceSample = (persona: string) => {
+    stopSpeech();
+    try {
+      const audio = new Audio(`/voices/${encodeURIComponent(persona)}.wav`);
+      activeAudioRef.current = audio;
+      audio.onplay = () => setIsSpeaking(true);
+      audio.onended = () => setIsSpeaking(false);
+      audio.onerror = () => setIsSpeaking(false);
+      void audio.play().catch(() => setIsSpeaking(false));
+    } catch {
+      setIsSpeaking(false);
     }
+  };
+
+  const speakReply = async (rawText: string) => {
+    if (!voiceReplyEnabled) return;
     const clean = rawText
       .replace(/https?:\/\/\S+/g, "")
       .replace(/[*_`#•📦⏰🎬📨⚙️🔥💸👉]/g, " ")
       .replace(/\s+/g, " ")
       .trim();
     if (!clean) return;
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(clean.slice(0, 700));
-    utter.lang = "pt-BR";
-    utter.rate = 1.05;
-    const voices = window.speechSynthesis.getVoices();
-    const ptVoice =
-      voices.find((v) => v.lang.toLowerCase().includes("pt-br") && v.name.toLowerCase().includes("google")) ||
-      voices.find((v) => v.lang.toLowerCase().includes("pt-br")) ||
-      voices.find((v) => v.lang.toLowerCase().startsWith("pt"));
-    if (ptVoice) utter.voice = ptVoice;
-    utter.onstart = () => setIsSpeaking(true);
-    utter.onend = () => setIsSpeaking(false);
-    utter.onerror = () => setIsSpeaking(false);
-    window.speechSynthesis.speak(utter);
+
+    stopSpeech();
+    try {
+      const res = await fetch(`${API_BASE}/api/copilot/tts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: clean.slice(0, 750), voice: voicePersona }),
+      });
+      if (res.ok) {
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        activeAudioUrlRef.current = url;
+        const audio = new Audio(url);
+        activeAudioRef.current = audio;
+        audio.onplay = () => setIsSpeaking(true);
+        audio.onended = () => stopSpeech();
+        audio.onerror = () => stopSpeech();
+        await audio.play();
+        return;
+      }
+    } catch {
+      // Fallback para SpeechSynthesis do navegador
+    }
+
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      const utter = new SpeechSynthesisUtterance(clean.slice(0, 700));
+      utter.lang = "pt-BR";
+      utter.rate = 1.05;
+      const voices = window.speechSynthesis.getVoices();
+      const ptVoice =
+        voices.find((v) => v.lang.toLowerCase().includes("pt-br") && v.name.toLowerCase().includes("google")) ||
+        voices.find((v) => v.lang.toLowerCase().includes("pt-br")) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith("pt"));
+      if (ptVoice) utter.voice = ptVoice;
+      utter.onstart = () => setIsSpeaking(true);
+      utter.onend = () => setIsSpeaking(false);
+      utter.onerror = () => setIsSpeaking(false);
+      window.speechSynthesis.speak(utter);
+    }
   };
 
   const stopAudioMeter = () => {
@@ -436,7 +495,7 @@ export function CopilotDrawer({
           }),
         });
         setMessages(jRes.messages || []);
-        if (jRes.reply) speakReply(jRes.reply);
+        if (jRes.reply) void speakReply(jRes.reply);
         if (jRes.refresh_needed) {
           await onSystemUpdated();
         }
@@ -456,7 +515,7 @@ export function CopilotDrawer({
         120000
       );
       setMessages(res.messages || []);
-      if (res.reply) speakReply(res.reply);
+      if (res.reply) void speakReply(res.reply);
       if (res.threads) setThreads(res.threads);
       if (res.active_thread_id) persistThreadChoice(res.active_thread_id);
       if (res.preferences) {
@@ -626,6 +685,28 @@ export function CopilotDrawer({
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
               )}
+              <select
+                aria-label="Voz do Jarvis"
+                value={voicePersona}
+                onChange={(e) => {
+                  const nextVoice = e.target.value;
+                  setVoicePersona(nextVoice);
+                  try {
+                    window.localStorage.setItem("jarvis_voice_persona", nextVoice);
+                  } catch {
+                    // ignore
+                  }
+                  playVoiceSample(nextVoice);
+                }}
+                title="Escolher voz do Jarvis (reproduz amostra ao selecionar)"
+                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1.5 text-[11px] font-semibold text-slate-800 dark:text-slate-100"
+              >
+                {["Charon", "Aoede", "Fenrir", "Kore", "Leda", "Orus", "Puck", "Zephyr"].map((v) => (
+                  <option key={v} value={v}>
+                    Voz: {v}
+                  </option>
+                ))}
+              </select>
             </div>
 
             {/* Memória ativa */}
