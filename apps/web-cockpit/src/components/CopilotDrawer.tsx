@@ -6,13 +6,14 @@ import {
   CheckCircle2,
   Hammer,
   Mic,
-  MicOff,
   Plus,
   RotateCcw,
   Send,
   Sparkles,
   Trash2,
   Video,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 
@@ -231,10 +232,94 @@ export function CopilotDrawer({
   const [inlineImages, setInlineImages] = useState<Record<number, string>>({});
   const [errorMsg, setErrorMsg] = useState("");
   const [listening, setListening] = useState<boolean>(false);
+  const [voiceBars, setVoiceBars] = useState<[number, number, number]>([5, 9, 5]);
+  const [voiceReplyEnabled, setVoiceReplyEnabled] = useState<boolean>(true);
+  const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const silenceTimerRef = useRef<number | null>(null);
   const latestVoiceTextRef = useRef<string>("");
+  const audioStreamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const rafRef = useRef<number | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+
+  const stopSpeech = () => {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    setIsSpeaking(false);
+  };
+
+  const speakReply = (rawText: string) => {
+    if (!voiceReplyEnabled || typeof window === "undefined" || !("speechSynthesis" in window)) {
+      return;
+    }
+    const clean = rawText
+      .replace(/https?:\/\/\S+/g, "")
+      .replace(/[*_`#•📦⏰🎬📨⚙️🔥💸👉]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!clean) return;
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(clean.slice(0, 700));
+    utter.lang = "pt-BR";
+    utter.rate = 1.05;
+    const voices = window.speechSynthesis.getVoices();
+    const ptVoice =
+      voices.find((v) => v.lang.toLowerCase().includes("pt-br") && v.name.toLowerCase().includes("google")) ||
+      voices.find((v) => v.lang.toLowerCase().includes("pt-br")) ||
+      voices.find((v) => v.lang.toLowerCase().startsWith("pt"));
+    if (ptVoice) utter.voice = ptVoice;
+    utter.onstart = () => setIsSpeaking(true);
+    utter.onend = () => setIsSpeaking(false);
+    utter.onerror = () => setIsSpeaking(false);
+    window.speechSynthesis.speak(utter);
+  };
+
+  const stopAudioMeter = () => {
+    if (rafRef.current) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (audioStreamRef.current) {
+      audioStreamRef.current.getTracks().forEach((t) => t.stop());
+      audioStreamRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    setVoiceBars([5, 9, 5]);
+  };
+
+  const startAudioMeter = async () => {
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) return;
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      audioStreamRef.current = stream;
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      audioCtxRef.current = ctx;
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 64;
+      source.connect(analyser);
+      const data = new Uint8Array(analyser.frequencyBinCount);
+
+      const tick = () => {
+        analyser.getByteFrequencyData(data);
+        const low = data.slice(1, 5).reduce((a, b) => a + b, 0) / 4;
+        const mid = data.slice(5, 11).reduce((a, b) => a + b, 0) / 6;
+        const high = data.slice(11, 18).reduce((a, b) => a + b, 0) / 7;
+        const mapHeight = (v: number) => Math.max(4, Math.min(18, Math.round(4 + (v / 180) * 14)));
+        setVoiceBars([mapHeight(low), mapHeight(mid), mapHeight(high)]);
+        rafRef.current = window.requestAnimationFrame(tick);
+      };
+      rafRef.current = window.requestAnimationFrame(tick);
+    } catch {
+      // Fallback silencioso caso getUserMedia não seja liberado
+    }
+  };
 
   const persistThreadChoice = (tid: number | null) => {
     setActiveThreadId(tid);
@@ -351,6 +436,7 @@ export function CopilotDrawer({
           }),
         });
         setMessages(jRes.messages || []);
+        if (jRes.reply) speakReply(jRes.reply);
         if (jRes.refresh_needed) {
           await onSystemUpdated();
         }
@@ -370,6 +456,7 @@ export function CopilotDrawer({
         120000
       );
       setMessages(res.messages || []);
+      if (res.reply) speakReply(res.reply);
       if (res.threads) setThreads(res.threads);
       if (res.active_thread_id) persistThreadChoice(res.active_thread_id);
       if (res.preferences) {
@@ -438,6 +525,48 @@ export function CopilotDrawer({
                 </div>
               </div>
               <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isSpeaking) {
+                      stopSpeech();
+                      return;
+                    }
+                    if (voiceReplyEnabled) {
+                      stopSpeech();
+                      setVoiceReplyEnabled(false);
+                    } else {
+                      setVoiceReplyEnabled(true);
+                    }
+                  }}
+                  title={
+                    isSpeaking
+                      ? "Parar de falar agora"
+                      : voiceReplyEnabled
+                      ? "Desativar resposta por voz"
+                      : "Ativar resposta por voz"
+                  }
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition ${
+                    isSpeaking
+                      ? "bg-red-500/15 text-red-500 border-red-500/30"
+                      : voiceReplyEnabled
+                      ? "bg-commerce-orange/15 text-commerce-orange border-commerce-orange/30"
+                      : "bg-slate-100 dark:bg-slate-900 text-slate-500 border-slate-200 dark:border-slate-800"
+                  }`}
+                >
+                  {voiceReplyEnabled ? (
+                    <Volume2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <VolumeX className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isSpeaking
+                      ? "Parar voz"
+                      : voiceReplyEnabled
+                      ? "Desativar voz"
+                      : "Ativar voz"}
+                  </span>
+                </button>
                 <button
                   type="button"
                   onClick={() => void handleReset()}
@@ -815,6 +944,7 @@ export function CopilotDrawer({
                           // ignore stop error
                         }
                       }
+                      stopAudioMeter();
                       setListening(false);
                       const spoken = latestVoiceTextRef.current.trim();
                       latestVoiceTextRef.current = "";
@@ -829,6 +959,7 @@ export function CopilotDrawer({
                       return;
                     }
 
+                    stopSpeech();
                     const win = window as unknown as {
                       SpeechRecognition?: SpeechRecognitionCtor;
                       webkitSpeechRecognition?: SpeechRecognitionCtor;
@@ -865,24 +996,44 @@ export function CopilotDrawer({
                     };
                     rec.onerror = () => {
                       if (silenceTimerRef.current) window.clearTimeout(silenceTimerRef.current);
+                      stopAudioMeter();
                       setListening(false);
                     };
                     rec.onend = () => {
+                      stopAudioMeter();
                       setListening(false);
                     };
                     recognitionRef.current = rec;
                     setListening(true);
+                    void startAudioMeter();
                     rec.start();
                   }}
                   title={listening ? "Parar e enviar agora" : "Falar comando com Jarvis (aguarda você terminar)"}
                   aria-label="Comando de voz Jarvis"
-                  className={`p-2.5 rounded-xl border transition ${
+                  className={`w-10 h-10 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
                     listening
-                      ? "bg-red-600 text-white border-red-600"
+                      ? "bg-commerce-orange text-white border-commerce-orange shadow-md"
                       : "bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-commerce-orange"
                   }`}
                 >
-                  {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                  {listening ? (
+                    <span className="inline-flex items-center justify-center gap-[3px] h-5" aria-hidden="true">
+                      <span
+                        className="w-[3px] rounded-full bg-white transition-[height] duration-75"
+                        style={{ height: `${voiceBars[0]}px` }}
+                      />
+                      <span
+                        className="w-[3px] rounded-full bg-white transition-[height] duration-75"
+                        style={{ height: `${voiceBars[1]}px` }}
+                      />
+                      <span
+                        className="w-[3px] rounded-full bg-white transition-[height] duration-75"
+                        style={{ height: `${voiceBars[2]}px` }}
+                      />
+                    </span>
+                  ) : (
+                    <Mic className="w-4 h-4" />
+                  )}
                 </button>
                 <input
                   type="text"
