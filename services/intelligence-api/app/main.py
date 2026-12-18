@@ -39,6 +39,7 @@ from app.models import (
     ShopeeHotSearchRequest,
     StatusUpdateRequest,
     UrlInspectRequest,
+    PreviewScriptRequest,
     VerifyKeyRequest,
 )
 from app.services.business_rules import (
@@ -2221,6 +2222,96 @@ def list_creatives() -> List[Dict[str, Any]]:
     return [row_to_dict(r) for r in rows if r]
 
 
+def _load_narration_lessons(cfg: Dict[str, str]) -> List[Dict[str, str]]:
+    raw = str(cfg.get("narration_feedback_lessons") or "[]").strip()
+    try:
+        data = json.loads(raw)
+        if isinstance(data, list):
+            return [x for x in data if isinstance(x, dict) and x.get("feedback")]
+    except Exception:
+        pass
+    return []
+
+
+def _save_narration_lesson(category: str, product_title: str, feedback: str) -> int:
+    clean_fb = feedback.strip()[:300]
+    if not clean_fb:
+        return 0
+    cfg = get_all_settings()
+    lessons = _load_narration_lessons(cfg)
+    lessons.insert(
+        0,
+        {
+            "category": category or "Geral",
+            "product": (product_title or "")[:60],
+            "feedback": clean_fb,
+            "created_at": utc_now_iso(),
+        },
+    )
+    lessons = lessons[:25]
+    set_setting("narration_feedback_lessons", json.dumps(lessons, ensure_ascii=False))
+    return len(lessons)
+
+
+@app.post("/api/creatives/preview-script")
+async def preview_creative_script_endpoint(req: PreviewScriptRequest) -> Dict[str, Any]:
+    cfg = get_all_settings()
+    conn = get_conn()
+    prod_row = conn.execute("SELECT * FROM products WHERE id = ?", (req.product_id,)).fetchone()
+    if not prod_row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Produto não encontrado.")
+    product = row_to_dict(prod_row) or {}
+    recent_hook_rows = conn.execute(
+        "SELECT hook FROM creative_jobs ORDER BY id DESC LIMIT 6"
+    ).fetchall()
+    recent_hooks = [str(r["hook"] or "") for r in recent_hook_rows if r and r["hook"]]
+    conn.close()
+
+    if req.feedback_reason.strip():
+        _save_narration_lesson(
+            str(product.get("category") or "Geral"),
+            str(product.get("title") or ""),
+            req.feedback_reason,
+        )
+        cfg = get_all_settings()
+
+    lessons = _load_narration_lessons(cfg)
+    cat_low = str(product.get("category") or "").lower()
+    prioritized = [
+        ls for ls in lessons if str(ls.get("category") or "").lower() == cat_low
+    ] + [ls for ls in lessons if str(ls.get("category") or "").lower() != cat_low]
+    feedback_lines = [
+        f"- ({ls.get('product', 'Produto')}): {ls.get('feedback', '')}"
+        for ls in prioritized[:6]
+    ]
+    if req.feedback_reason.strip():
+        feedback_lines.insert(0, f"- CORREÇÃO IMEDIATA PARA ESTE PRODUTO: {req.feedback_reason.strip()}")
+    feedback_context = "\n".join(feedback_lines)
+
+    copy_data = await asyncio.to_thread(
+        generate_viral_creative_copy,
+        product["title"],
+        product.get("category", "Geral"),
+        product.get("visual_style", "studio_lifestyle"),
+        req.dm_keyword,
+        product.get("affiliate_url", ""),
+        cfg.get("gemini_api_key", ""),
+        req.angle,
+        req.previous_hook,
+        recent_hooks,
+        feedback_context,
+    )
+    return {
+        "product_id": product["id"],
+        "product_title": product["title"],
+        "hook": copy_data["hook"],
+        "narration_script": copy_data["narration_script"],
+        "engine_used": copy_data["engine_used"],
+        "lessons_count": len(lessons),
+    }
+
+
 @app.post("/api/creatives/generate")
 async def generate_creative_endpoint(req: GenerateCreativeRequest) -> Dict[str, Any]:
     cfg = get_all_settings()
@@ -2252,6 +2343,11 @@ async def generate_creative_endpoint(req: GenerateCreativeRequest) -> Dict[str, 
     gemini_key = cfg.get("gemini_api_key", "")
 
     # 1. Gera Roteiro Multicanal + Gancho (anti-repetição automática) + Hashtags Limpas + Resposta Auto-DM
+    lessons = _load_narration_lessons(cfg)
+    feedback_context = "\n".join(
+        f"- ({ls.get('product', 'Produto')}): {ls.get('feedback', '')}"
+        for ls in lessons[:5]
+    )
     copy_data = await asyncio.to_thread(
         generate_viral_creative_copy,
         product["title"],
@@ -2263,7 +2359,12 @@ async def generate_creative_endpoint(req: GenerateCreativeRequest) -> Dict[str, 
         req.angle,
         "",
         recent_hooks,
+        feedback_context,
     )
+    if req.hook_override and req.hook_override.strip():
+        copy_data["hook"] = req.hook_override.strip()
+    if req.narration_override and req.narration_override.strip():
+        copy_data["narration_script"] = req.narration_override.strip()
 
     # 2. Executa Pipeline de Mídia (Recorte Fiel + Cena 9:16 + Locução Neural PT-BR + MP4 Safe-Zone)
     media_data = await run_full_media_pipeline(

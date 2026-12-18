@@ -61,6 +61,7 @@ import {
   type CopilotPreferences,
 } from "../components/CopilotDrawer";
 import { ProductWorkspaceModal } from "../components/ProductWorkspaceModal";
+import { ScriptPreviewModal } from "../components/ScriptPreviewModal";
 import { MonitoringDashboard } from "../components/MonitoringDashboard";
 import { StudioGallery } from "../components/StudioGallery";
 import { StudioWorkspaceModal } from "../components/StudioWorkspaceModal";
@@ -345,6 +346,11 @@ export default function AffiliateGuidedCockpit() {
     useState<ProductItem | null>(null);
   const [pendingDraftSuggestionJob, setPendingDraftSuggestionJob] =
     useState<CreativeJob | null>(null);
+  const [previewProduct, setPreviewProduct] = useState<ProductItem | null>(null);
+  const [previewHook, setPreviewHook] = useState<string>("");
+  const [previewNarration, setPreviewNarration] = useState<string>("");
+  const [previewLessonsCount, setPreviewLessonsCount] = useState<number>(0);
+  const [loadingScriptPreview, setLoadingScriptPreview] = useState<boolean>(false);
 
   const refreshAndroidHealth = useCallback(async () => {
     const health = await checkLocalAndroidAgent();
@@ -820,7 +826,52 @@ export default function AffiliateGuidedCockpit() {
     }
   };
 
-  const handleCreateVideoFromProduct = async (prod: ProductItem) => {
+  const openScriptPreviewForProduct = async (
+    prod: ProductItem,
+    feedbackReason = "",
+    angleOverride?: "pain_solution" | "curiosity" | "direct_review"
+  ) => {
+    const activeAngle = angleOverride || selectedAngle;
+    setPreviewProduct(prod);
+    setLoadingScriptPreview(true);
+    try {
+      const res = await apiFetch<{
+        hook: string;
+        narration_script: string;
+        lessons_count: number;
+      }>("/api/creatives/preview-script", {
+        method: "POST",
+        body: JSON.stringify({
+          product_id: prod.id,
+          angle: activeAngle,
+          dm_keyword: "QUERO",
+          feedback_reason: feedbackReason,
+          previous_hook: previewHook,
+          previous_narration: previewNarration,
+        }),
+      });
+      setPreviewHook(res.hook || "");
+      setPreviewNarration(res.narration_script || "");
+      setPreviewLessonsCount(res.lessons_count || 0);
+      if (feedbackReason) {
+        showNotice("Feedback aprendido! Novo roteiro gerado com base na sua correção.");
+      }
+    } catch (err: unknown) {
+      showNotice(extrairMensagemErro(err));
+    } finally {
+      setLoadingScriptPreview(false);
+    }
+  };
+
+  const handleCreateVideoFromProduct = async (
+    prod: ProductItem,
+    options?: {
+      renderVideo?: boolean;
+      hookOverride?: string;
+      narrationOverride?: string;
+    }
+  ) => {
+    const shouldRender = options?.renderVideo ?? true;
     setGeneratingProductId(prod.id);
     try {
       const createdJob = await apiFetch<CreativeJob>(
@@ -831,20 +882,29 @@ export default function AffiliateGuidedCockpit() {
             product_id: prod.id,
             dm_keyword: "QUERO",
             use_ai_scene: capabilities.gemini_active,
-            render_video: true,
+            render_video: shouldRender,
             angle: selectedAngle,
             voice_rate: selectedVoiceRate,
+            hook_override: options?.hookOverride || undefined,
+            narration_override: options?.narrationOverride || undefined,
           }),
         },
         360000
       );
       setCreatives((prev) => [createdJob, ...prev]);
       setSelectedCreative(createdJob);
+      setPreviewProduct(null);
       if (createdJob.video_url) {
         setPendingDraftSuggestionJob(createdJob);
+      } else if (!shouldRender) {
+        setStudioModalOpen(true);
       }
       setStation("publish");
-      showNotice("Vídeo vertical 9:16 e textos prontos para você publicar!");
+      showNotice(
+        shouldRender
+          ? "Vídeo vertical 9:16 e textos prontos para você publicar!"
+          : "Roteiro aprovado salvo! Use o Muse, Google Flow ou envie seu MP4 no Estúdio."
+      );
       void refreshWorkspace();
     } catch (err: unknown) {
       showNotice(extrairMensagemErro(err));
@@ -2519,7 +2579,7 @@ export default function AffiliateGuidedCockpit() {
                         onClick={() => {
                           const prod = pendingStudioSuggestionProduct;
                           setPendingStudioSuggestionProduct(null);
-                          void handleCreateVideoFromProduct(prod);
+                          void openScriptPreviewForProduct(prod);
                         }}
                         className="press-feedback px-3 py-2 rounded-xl border border-commerce-orange/50 bg-white dark:bg-slate-900 text-commerce-orange text-xs font-bold"
                       >
@@ -2858,7 +2918,7 @@ export default function AffiliateGuidedCockpit() {
                                             generatingProductId === prod.id
                                           }
                                           onClick={() =>
-                                            void handleCreateVideoFromProduct(prod)
+                                            void openScriptPreviewForProduct(prod)
                                           }
                                           className="flex-1 text-center py-1.5 px-2.5 rounded-lg bg-commerce-orange text-white text-[11px] font-bold disabled:opacity-45"
                                         >
@@ -3126,7 +3186,7 @@ export default function AffiliateGuidedCockpit() {
                                       type="button"
                                       disabled={isBlocked || isGenerating || isRemixing}
                                       onClick={() =>
-                                        void handleCreateVideoFromProduct(prod)
+                                        void openScriptPreviewForProduct(prod)
                                       }
                                       className="press-feedback bg-commerce-orange hover:bg-orange-700 disabled:opacity-45 text-white font-bold px-3.5 py-2 rounded-xl text-xs inline-flex items-center gap-1.5"
                                     >
@@ -4683,6 +4743,37 @@ export default function AffiliateGuidedCockpit() {
         onNavigateStudio={() => setStation("publish")}
       />
 
+      {previewProduct && (
+        <ScriptPreviewModal
+          product={previewProduct}
+          hook={previewHook}
+          narrationScript={previewNarration}
+          angle={selectedAngle}
+          voiceRate={selectedVoiceRate}
+          lessonsCount={previewLessonsCount}
+          loadingPreview={loadingScriptPreview}
+          generatingVideo={generatingProductId === previewProduct.id}
+          onHookChange={setPreviewHook}
+          onNarrationChange={setPreviewNarration}
+          onAngleChange={(nextAngle) => {
+            setSelectedAngle(nextAngle);
+            void openScriptPreviewForProduct(previewProduct, "", nextAngle);
+          }}
+          onVoiceRateChange={setSelectedVoiceRate}
+          onRegenerateWithFeedback={(fb) =>
+            void openScriptPreviewForProduct(previewProduct, fb)
+          }
+          onApproveGenerate={(renderVideo) =>
+            void handleCreateVideoFromProduct(previewProduct, {
+              renderVideo,
+              hookOverride: previewHook,
+              narrationOverride: previewNarration,
+            })
+          }
+          onClose={() => setPreviewProduct(null)}
+        />
+      )}
+
       {workspaceProduct && (
         <ProductWorkspaceModal
           product={workspaceProduct}
@@ -4691,7 +4782,7 @@ export default function AffiliateGuidedCockpit() {
           pushingAdb={pushingAdb}
           onClose={() => setWorkspaceProduct(null)}
           onGenerateSafeVideo={() =>
-            void handleCreateVideoFromProduct(workspaceProduct)
+            void openScriptPreviewForProduct(workspaceProduct)
           }
           onPushAdb={(creativeId) => void handlePushToPhoneAdb(creativeId)}
           onOpenStudio={(creative) => {

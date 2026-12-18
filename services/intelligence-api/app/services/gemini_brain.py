@@ -325,6 +325,7 @@ def generate_viral_creative_copy(
     angle: str = "pain_solution",
     avoid_hook: str = "",
     recent_hooks: Optional[List[str]] = None,
+    feedback_context: str = "",
 ) -> Dict[str, Any]:
     """
     Gera Gancho de 3s, Roteiro de Locução PT-BR (12-15s, ~32-42 palavras, 100% compatível com Shopee e ML Clips),
@@ -366,11 +367,16 @@ def generate_viral_creative_copy(
             if avoid_hook
             else ""
         )
+        feedback_instruction = (
+            f"\nREGRAS APRENDIDAS COM FEEDBACK DO USUÁRIO (SIGA RIGOROSAMENTE E EVITE ESSES ERROS):\n{feedback_context.strip()}"
+            if feedback_context and feedback_context.strip()
+            else ""
+        )
         niche_info = detect_product_niche_marketing(product_title, category)
         prompt = (
             f"Produto: {product_title}\nNicho identificado: {niche_info['label']}\n"
             f"Diretriz de Marketing do Nicho: {niche_info['marketing_focus']}\n"
-            f"{style_rule}\n{angle_instruction}{avoid_instruction}\n\n"
+            f"{style_rule}\n{angle_instruction}{avoid_instruction}{feedback_instruction}\n\n"
             "Público-alvo: compradores brasileiros práticos (adapte a linguagem estritamente ao nicho do produto — NUNCA misture termos de outro nicho).\n"
             "Crie um roteiro curto de vídeo vertical (entre 11 e 14 segundos de fala natural em português brasileiro, cerca de 32 a 42 palavras). "
             "REGRAS OBRIGATÓRIAS:\n"

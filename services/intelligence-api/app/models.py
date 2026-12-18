@@ -76,6 +76,17 @@ class GenerateCreativeRequest(BaseModel):
     render_video: bool = True
     angle: str = "pain_solution"
     voice_rate: str = "+6%"
+    hook_override: Optional[str] = None
+    narration_override: Optional[str] = None
+
+
+class PreviewScriptRequest(BaseModel):
+    product_id: int
+    angle: str = "pain_solution"
+    dm_keyword: str = "QUERO"
+    feedback_reason: str = ""
+    previous_hook: str = ""
+    previous_narration: str = ""
 
 
 class CreativeVariationRequest(BaseModel):
