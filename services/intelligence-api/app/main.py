@@ -2406,7 +2406,9 @@ async def attach_base_video_endpoint(
     job_slug = f"job_{job_id}_{uuid.uuid4().hex[:6]}"
     render_engine = "hybrid_flow_ffmpeg"
 
-    if audio_rel and audio_path.exists():
+    is_low_ram_render = bool(os.environ.get("RENDER")) and os.environ.get("ENABLE_HEAVY_RENDER", "").lower() != "true"
+
+    if not is_low_ram_render and audio_rel and audio_path.exists():
         captions = job.get("captions_json") or []
         if not isinstance(captions, list):
             captions = []

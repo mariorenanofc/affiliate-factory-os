@@ -89,6 +89,7 @@ export function StudioWorkspaceModal({
   const [previewMode, setPreviewMode] = useState<"mp4" | "remotion">("mp4");
   const [showSafeZones, setShowSafeZones] = useState<boolean>(false);
   const [studioSubTab, setStudioSubTab] = useState<"publish" | "flow" | "extras">("publish");
+  const [videoLoadError, setVideoLoadError] = useState<boolean>(false);
 
   const prodRaw = creative.product_title
     .replace(
@@ -119,6 +120,7 @@ export function StudioWorkspaceModal({
     creative.hashtags_shopee,
     150
   );
+  const musePrompt = `Use o conector do Affiliate Factory para o produto "${prodShort}" (creative_id: ${creative.id}, product_id: ${creative.product_id}).\n1. Gere ou busque 3 takes curtos (9:16, 3-5s cada) seguindo estas cenas:\n\n[TAKE 1 - Gancho]\n${scene1Full}\n\n[TAKE 2 - Uso]\n${scene2Full}\n\n[TAKE 3 - Detalhe]\n${scene3Full}\n\n2. Agrupe os 3 takes em um único vídeo MP4 vertical 9:16 (720x1280) e envie de volta para o criativo #${creative.id} via POST /api/creatives/${creative.id}/attach-video (campo 'file').`;
 
   return (
     <div
@@ -207,14 +209,36 @@ export function StudioWorkspaceModal({
             </div>
 
             {previewMode === "mp4" && creative.video_url ? (
-              <video
-                key={creative.video_url}
-                src={mediaUrl(creative.video_url)}
-                controls
-                loop
-                className="rounded-2xl border border-slate-200 dark:border-slate-800 shadow-lg bg-black"
-                style={{ width: 288, height: 512, objectFit: "cover" }}
-              />
+              videoLoadError ? (
+                <div
+                  className="rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-4 flex flex-col items-center justify-center text-center gap-3"
+                  style={{ width: 288, height: 512 }}
+                >
+                  <p className="text-xs font-bold text-amber-800 dark:text-amber-200">
+                    Arquivo MP4 não encontrado no cache do servidor.
+                  </p>
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed">
+                    O plano grátis do Render limpa arquivos temporários ao reiniciar. Use &ldquo;Escolher MP4 -&gt; Rascunho&rdquo; para subir do PC ou veja a prévia interativa.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewMode("remotion")}
+                    className="press-feedback px-3 py-1.5 rounded-xl bg-commerce-orange text-white text-xs font-bold"
+                  >
+                    Abrir Estúdio Interativo
+                  </button>
+                </div>
+              ) : (
+                <video
+                  key={creative.video_url}
+                  src={mediaUrl(creative.video_url)}
+                  controls
+                  loop
+                  onError={() => setVideoLoadError(true)}
+                  className="rounded-2xl border border-slate-200 dark:border-slate-800 shadow-lg bg-black"
+                  style={{ width: 288, height: 512, objectFit: "cover" }}
+                />
+              )
             ) : (
               <RemotionPreview
                 productTitle={creative.product_title}
@@ -394,6 +418,25 @@ export function StudioWorkspaceModal({
                     <ExternalLink className="w-3.5 h-3.5" />
                   </a>
 
+                  <button
+                    type="button"
+                    onClick={() => onCopy("muse_3takes", musePrompt)}
+                    className="press-feedback bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-300 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5"
+                    title="Copia os comandos prontos para o Muse gerar os 3 takes, agrupar e enviar de volta para este vídeo"
+                  >
+                    {copiedField === "muse_3takes" ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        Comando Muse copiado
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-3.5 h-3.5" />
+                        Copiar Comando p/ Muse (3 Takes)
+                      </>
+                    )}
+                  </button>
+
                   <label className="press-feedback cursor-pointer bg-slate-900 dark:bg-white text-white dark:text-slate-900 px-3.5 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5">
                     <Upload className="w-3.5 h-3.5" />
                     {queuedFlowClips.length > 0
@@ -475,7 +518,23 @@ export function StudioWorkspaceModal({
                         </div>
                       ))}
                     </div>
-                    <div className="pt-1 flex justify-end">
+                    <div className="pt-1 flex flex-wrap justify-end gap-2">
+                      {onSendLocalMp4ToShopee && queuedFlowClips[0] && (
+                        <button
+                          type="button"
+                          disabled={pushingAdb}
+                          onClick={() =>
+                            onSendLocalMp4ToShopee(creative.id, queuedFlowClips[0])
+                          }
+                          className="press-feedback border border-commerce-orange bg-white dark:bg-slate-900 text-commerce-orange px-3.5 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60"
+                          title="Envia o clipe direto do PC para Rascunho na Shopee Vídeo sem usar o Render"
+                        >
+                          <Smartphone className="w-3.5 h-3.5" />
+                          {pushingAdb
+                            ? "Enviando..."
+                            : "Enviar 1º clipe direto p/ Rascunho"}
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={attachingVideo}
