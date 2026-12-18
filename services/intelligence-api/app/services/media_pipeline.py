@@ -3,10 +3,14 @@ import base64
 import io
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
 import uuid
+
+_LOW_MEM_CLOUD = bool(os.environ.get("RENDER") or os.environ.get("LOW_MEM_RENDER"))
+TARGET_W, TARGET_H = (720, 1280) if _LOW_MEM_CLOUD else (1080, 1920)
 from collections import deque
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -673,13 +677,15 @@ def _prepend_cover_frame(video_mp4: Path, cover_png: Path) -> Path:
         "-i",
         str(video_mp4.resolve()),
         "-filter_complex",
-        "[0:v]scale=1080:1920,fps=30,format=yuv420p,setsar=1[cv];"
-        "[2:v]scale=1080:1920,fps=30,format=yuv420p,setsar=1[mv];"
+        f"[0:v]scale={TARGET_W}:{TARGET_H},fps=30,format=yuv420p,setsar=1[cv];"
+        f"[2:v]scale={TARGET_W}:{TARGET_H},fps=30,format=yuv420p,setsar=1[mv];"
         "[cv][1:a][mv][2:a]concat=n=2:v=1:a=1[outv][outa]",
         "-map",
         "[outv]",
         "-map",
         "[outa]",
+        "-threads",
+        "1",
         "-r",
         "30",
         "-c:v",
@@ -691,13 +697,13 @@ def _prepend_cover_frame(video_mp4: Path, cover_png: Path) -> Path:
         "-pix_fmt",
         "yuv420p",
         "-preset",
-        "fast",
+        "ultrafast",
         "-crf",
         "26",
         "-maxrate",
-        "2200k",
+        "2000k",
         "-bufsize",
-        "4400k",
+        "2000k",
         "-c:a",
         "aac",
         "-ar",
@@ -813,7 +819,7 @@ def render_vertical_mp4_ffmpeg(
 
     vf_chain = (
         f"scale=1220:2168,"
-        f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d={total_frames}:s=1080x1920:fps={fps},"
+        f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d={total_frames}:s={TARGET_W}x{TARGET_H}:fps={fps},"
         f"eq=contrast=1.06:saturation=1.12,"
         f"drawbox=x=0:y=0:w='iw*min(1,t/{duration_sec:.2f})':h=12:color=#f97316:t=fill,"
         f"ass='{ass_escaped}',"
@@ -833,6 +839,8 @@ def render_vertical_mp4_ffmpeg(
         vf_chain,
         "-t",
         f"{duration_sec:.2f}",
+        "-threads",
+        "1",
         "-r",
         "30",
         "-c:v",
@@ -848,9 +856,9 @@ def render_vertical_mp4_ffmpeg(
         "-crf",
         "26",
         "-maxrate",
-        "2200k",
+        "2000k",
         "-bufsize",
-        "4400k",
+        "2000k",
         "-c:a",
         "aac",
         "-ar",
@@ -867,8 +875,8 @@ def render_vertical_mp4_ffmpeg(
     if proc.returncode != 0 or not out_mp4.exists():
         # Fallback ultra-seguro sem filtro ASS caso caminho contenha caracteres especiais
         fallback_vf = (
-            f"scale=1220:2168,"
-            f"zoompan=z='min(zoom+0.00045,1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={total_frames}:s=1080x1920:fps={fps},"
+            f"scale=900:1600,"
+            f"zoompan=z='min(zoom+0.00045,1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={total_frames}:s={TARGET_W}x{TARGET_H}:fps={fps},"
             f"format=yuv420p"
         )
         subprocess.run(
@@ -883,6 +891,8 @@ def render_vertical_mp4_ffmpeg(
                 str(audio_path.resolve()),
                 "-vf",
                 fallback_vf,
+                "-threads",
+                "1",
                 "-t",
                 f"{duration_sec:.2f}",
                 "-c:v",
@@ -916,8 +926,8 @@ def stitch_clips_sequence(clip_paths: List[Path], job_slug: str) -> Path:
     for idx, cp in enumerate(clip_paths):
         cmd.extend(["-i", str(cp.resolve())])
         filter_parts.append(
-            f"[{idx}:v]scale=1080:1920:flags=lanczos:force_original_aspect_ratio=increase,"
-            f"crop=1080:1920,fps=30,setsar=1,format=yuv420p[v{idx}]"
+            f"[{idx}:v]scale={TARGET_W}:{TARGET_H}:force_original_aspect_ratio=increase,"
+            f"crop={TARGET_W}:{TARGET_H},fps=30,setsar=1,format=yuv420p[v{idx}]"
         )
         concat_inputs.append(f"[v{idx}]")
 
@@ -925,9 +935,12 @@ def stitch_clips_sequence(clip_paths: List[Path], job_slug: str) -> Path:
     cmd.extend([
         "-filter_complex", filter_complex,
         "-map", "[vout]",
+        "-threads", "1",
         "-c:v", "libx264",
-        "-preset", "veryfast",
-        "-crf", "14",
+        "-preset", "ultrafast",
+        "-crf", "23",
+        "-maxrate", "2000k",
+        "-bufsize", "2000k",
         "-pix_fmt", "yuv420p",
         str(stitched_out.resolve()),
     ])
@@ -962,24 +975,26 @@ def compose_base_video_with_narration(
     ass_escaped = str(ass_path.resolve()).replace("\\", "/").replace(":", "\\:")
 
     vf_chain = (
-        "scale=1080:1920:flags=lanczos:force_original_aspect_ratio=increase,"
-        "crop=1080:1920,"
-        "unsharp=5:5:0.35:5:5:0.0,"
+        f"scale={TARGET_W}:{TARGET_H}:force_original_aspect_ratio=increase,"
+        f"crop={TARGET_W}:{TARGET_H},"
         "fps=30,"
-        f"drawbox=x=0:y=0:w='iw*min(1,t/{duration_sec:.2f})':h=10:color=#f97316:t=fill,"
+        f"drawbox=x=0:y=0:w='iw*min(1,t/{duration_sec:.2f})':h=8:color=#f97316:t=fill,"
         f"ass='{ass_escaped}',"
         "format=yuv420p"
     )
 
     if product_badge_path and product_badge_path.exists():
-        # Garante que a foto oficial do produto vinculado fique sempre visível na Safe-Zone (anti-Produto Irrelevante)
+        badge_sz = 150 if _LOW_MEM_CLOUD else 220
+        badge_pad = badge_sz + 14
+        badge_y = 970 if _LOW_MEM_CLOUD else 1460
+        badge_x = 28 if _LOW_MEM_CLOUD else 44
         filter_complex = (
-            "[0:v]scale=1080:1920:flags=lanczos:force_original_aspect_ratio=increase,"
-            "crop=1080:1920,unsharp=5:5:0.35:5:5:0.0,fps=30[base];"
-            "[2:v]scale=220:220:flags=lanczos:force_original_aspect_ratio=decrease,"
-            "pad=236:236:(ow-iw)/2:(oh-ih)/2:color=white@0.95[badge];"
-            "[base][badge]overlay=44:1460[withbadge];"
-            f"[withbadge]drawbox=x=0:y=0:w='iw*min(1,t/{duration_sec:.2f})':h=10:color=#f97316:t=fill,"
+            f"[0:v]scale={TARGET_W}:{TARGET_H}:force_original_aspect_ratio=increase,"
+            f"crop={TARGET_W}:{TARGET_H},fps=30[base];"
+            f"[2:v]scale={badge_sz}:{badge_sz}:force_original_aspect_ratio=decrease,"
+            f"pad={badge_pad}:{badge_pad}:(ow-iw)/2:(oh-ih)/2:color=white@0.95[badge];"
+            f"[base][badge]overlay={badge_x}:{badge_y}[withbadge];"
+            f"[withbadge]drawbox=x=0:y=0:w='iw*min(1,t/{duration_sec:.2f})':h=8:color=#f97316:t=fill,"
             f"ass='{ass_escaped}',format=yuv420p[vout]"
         )
         cmd = [
@@ -999,6 +1014,8 @@ def compose_base_video_with_narration(
             "[vout]",
             "-map",
             "1:a:0",
+            "-threads",
+            "1",
             "-t",
             f"{duration_sec:.2f}",
             "-r",
@@ -1006,19 +1023,19 @@ def compose_base_video_with_narration(
             "-c:v",
             "libx264",
             "-profile:v",
-            "high",
+            "main",
             "-level",
-            "4.1",
+            "4.0",
             "-pix_fmt",
             "yuv420p",
             "-preset",
-            "fast",
+            "ultrafast",
             "-crf",
-            "18",
+            "23",
             "-maxrate",
-            "6500k",
+            "2000k",
             "-bufsize",
-            "13000k",
+            "2000k",
             "-c:a",
             "aac",
             "-ar",
@@ -1047,6 +1064,8 @@ def compose_base_video_with_narration(
             "1:a:0",
             "-vf",
             vf_chain,
+            "-threads",
+            "1",
             "-t",
             f"{duration_sec:.2f}",
             "-r",
@@ -1054,19 +1073,19 @@ def compose_base_video_with_narration(
             "-c:v",
             "libx264",
             "-profile:v",
-            "high",
+            "main",
             "-level",
-            "4.1",
+            "4.0",
             "-pix_fmt",
             "yuv420p",
             "-preset",
-            "fast",
+            "ultrafast",
             "-crf",
-            "18",
+            "23",
             "-maxrate",
-            "6500k",
+            "2000k",
             "-bufsize",
-            "13000k",
+            "2000k",
             "-c:a",
             "aac",
             "-ar",
