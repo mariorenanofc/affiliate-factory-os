@@ -63,20 +63,152 @@ def run_adb(adb_bin: str, args: List[str], timeout: int = 30) -> subprocess.Comp
     )
 
 
-def check_device(adb_bin: str) -> Tuple[bool, str]:
+def find_scrcpy(adb_bin: Optional[str] = None) -> Optional[str]:
+    env_scrcpy = os.environ.get("SCRCPY_PATH", "").strip()
+    if env_scrcpy and Path(env_scrcpy).exists():
+        return env_scrcpy
+    if adb_bin:
+        sibling = Path(adb_bin).parent / "scrcpy.exe"
+        if sibling.exists():
+            return str(sibling)
+    in_path = shutil.which("scrcpy")
+    if in_path:
+        return in_path
+    return None
+
+
+def is_scrcpy_running() -> bool:
+    if os.name == "nt":
+        res = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq scrcpy.exe"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        return "scrcpy.exe" in (res.stdout or "").lower()
+    res = subprocess.run(["pgrep", "-x", "scrcpy"], capture_output=True, check=False)
+    return res.returncode == 0
+
+
+def ensure_scrcpy_running(adb_bin: str) -> Tuple[bool, str]:
+    """Inicia o scrcpy em segundo plano se ainda não estiver aberto."""
+    if is_scrcpy_running():
+        return True, "scrcpy já está aberto."
+    scrcpy_bin = find_scrcpy(adb_bin)
+    if not scrcpy_bin:
+        return False, "scrcpy.exe não encontrado (seguindo apenas com ADB)."
+    try:
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        subprocess.Popen(
+            [scrcpy_bin, "--window-title", "Affiliate Factory - Celular", "--stay-awake"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creation_flags,
+        )
+        time.sleep(2.2)
+        return True, "scrcpy iniciado automaticamente."
+    except Exception as exc:
+        return False, f"Falha ao iniciar scrcpy: {exc}"
+
+
+def check_device_detailed(adb_bin: str) -> Dict[str, object]:
     res = run_adb(adb_bin, ["devices"])
     if res.returncode != 0:
-        return False, res.stderr.strip() or "Falha ao executar adb devices."
+        return {
+            "ok": False,
+            "code": "adb_error",
+            "serial": "",
+            "message": res.stderr.strip() or "Falha ao executar adb devices.",
+        }
     lines = [ln.strip() for ln in res.stdout.splitlines()[1:] if ln.strip()]
     if not lines:
-        return False, "Nenhum celular conectado. Conecte o USB e ative a Depuração USB."
+        return {
+            "ok": False,
+            "code": "no_device",
+            "serial": "",
+            "message": "Nenhum celular conectado. Conecte o cabo USB e ative a Depuração USB.",
+        }
     for ln in lines:
         parts = ln.split()
         if len(parts) >= 2 and parts[1] == "device":
-            return True, f"Dispositivo pronto: {parts[0]}"
+            return {
+                "ok": True,
+                "code": "ready",
+                "serial": parts[0],
+                "message": f"Dispositivo pronto: {parts[0]}",
+            }
         if len(parts) >= 2:
-            return False, f"Dispositivo {parts[0]} está '{parts[1]}'. Autorize a depuração USB na tela do celular."
-    return False, "Nenhum dispositivo autorizado encontrado."
+            state = parts[1]
+            if state == "unauthorized":
+                msg = f"Celular {parts[0]} não autorizado. Toque em 'Permitir depuração USB' na tela do aparelho."
+            else:
+                msg = f"Dispositivo {parts[0]} está '{state}'. Reconecte o cabo USB."
+            return {"ok": False, "code": state, "serial": parts[0], "message": msg}
+    return {
+        "ok": False,
+        "code": "no_device",
+        "serial": "",
+        "message": "Nenhum dispositivo autorizado encontrado.",
+    }
+
+
+def check_device(adb_bin: str) -> Tuple[bool, str]:
+    info = check_device_detailed(adb_bin)
+    return bool(info["ok"]), str(info["message"])
+
+
+def is_screen_locked(adb_bin: str) -> bool:
+    res = run_adb(adb_bin, ["shell", "dumpsys", "window"], timeout=10)
+    out = res.stdout or ""
+    return "isKeyguardShowing=true" in out or "mDreamingLockscreen=true" in out
+
+
+def is_shopee_installed(adb_bin: str) -> bool:
+    res = run_adb(adb_bin, ["shell", "pm", "path", SHOPEE_PKG], timeout=10)
+    return res.returncode == 0 and "package:" in (res.stdout or "")
+
+
+def is_shopee_foreground(adb_bin: str) -> bool:
+    res = run_adb(adb_bin, ["shell", "dumpsys", "window"], timeout=10)
+    for line in (res.stdout or "").splitlines():
+        if "mCurrentFocus" in line or "mFocusedApp" in line:
+            if SHOPEE_PKG in line:
+                return True
+    return False
+
+
+def detect_shopee_blocker(adb_bin: str) -> Optional[Dict[str, str]]:
+    """Detecta tela de login ou verificação de segurança/CAPTCHA na Shopee."""
+    nodes = dump_ui_nodes(adb_bin)
+    if not nodes:
+        return None
+    joined = " | ".join(
+        f"{n.get('text', '')} {n.get('desc', '')}".strip().lower()
+        for n in nodes
+        if n.get("text") or n.get("desc")
+    )
+    captcha_markers = ("captcha", "verificação de segurança", "deslize para verificar", "não sou um robô")
+    if any(m in joined for m in captcha_markers):
+        return {
+            "code": "captcha_required",
+            "message": "A Shopee exibiu uma verificação de segurança (CAPTCHA). Resolva manualmente na janela do scrcpy e tente novamente.",
+        }
+    login_markers = (
+        "entrar com",
+        "fazer login",
+        "login com senha",
+        "continuar com telefone",
+        "digite seu telefone",
+        "esqueci a senha",
+        "não tem uma conta? cadastrar",
+    )
+    if any(m in joined for m in login_markers):
+        return {
+            "code": "login_required",
+            "message": "Sua conta da Shopee está deslogada no celular. Faça login pela janela do scrcpy e clique em tentar novamente.",
+        }
+    return None
 
 
 def copy_to_windows_clipboard(text: str) -> None:
@@ -204,15 +336,38 @@ def tap_node_or_ratio(
 def run_shopee_draft_flow(
     adb_bin: str,
     caption_text: str,
-    save_draft: bool = False,
-) -> None:
+    save_draft: bool = True,
+) -> Dict[str, object]:
     """Automatiza Shopee Vídeo: Início/Live e Vídeo -> + -> Biblioteca -> Vídeo -> Próximo -> Legenda -> Rascunho."""
+    if is_screen_locked(adb_bin):
+        return {
+            "ok": False,
+            "code": "screen_locked",
+            "step": "lock_check",
+            "message": "A tela do celular está bloqueada. Desbloqueie o aparelho e tente novamente.",
+        }
+    if not is_shopee_installed(adb_bin):
+        return {
+            "ok": False,
+            "code": "shopee_not_installed",
+            "step": "app_check",
+            "message": "O aplicativo da Shopee (com.shopee.br) não está instalado neste celular.",
+        }
+
     w, h = get_screen_size(adb_bin)
     print(f"Resolução detectada: {w}x{h}")
 
-    print("1/6 Abrindo Shopee e indo para Live e Vídeo...")
-    run_adb(adb_bin, ["shell", "monkey", "-p", SHOPEE_PKG, "-c", "android.intent.category.LAUNCHER", "1"])
-    time.sleep(3.0)
+    if not is_shopee_foreground(adb_bin):
+        print("1/6 Abrindo Shopee e indo para Live e Vídeo...")
+        run_adb(adb_bin, ["shell", "monkey", "-p", SHOPEE_PKG, "-c", "android.intent.category.LAUNCHER", "1"])
+        time.sleep(3.5)
+    else:
+        print("1/6 Shopee já está aberta em primeiro plano. Indo para Live e Vídeo...")
+
+    blocker = detect_shopee_blocker(adb_bin)
+    if blocker:
+        return {"ok": False, "code": blocker["code"], "step": "shopee_open", "message": blocker["message"]}
+
     step = tap_node_or_ratio(
         adb_bin,
         labels=["Live e Vídeo"],
@@ -226,6 +381,10 @@ def run_shopee_draft_flow(
     print("2/6 Abrindo câmera / envio de vídeo (+)...")
     tap_ratio(adb_bin, 0.94, 0.066, w, h)
     time.sleep(2.0)
+
+    blocker = detect_shopee_blocker(adb_bin)
+    if blocker:
+        return {"ok": False, "code": blocker["code"], "step": "camera_open", "message": blocker["message"]}
 
     print("3/6 Abrindo Biblioteca (Galeria)...")
     step = tap_node_or_ratio(
@@ -248,7 +407,6 @@ def run_shopee_draft_flow(
         height=h,
     )
     time.sleep(1.5)
-    # Primeiro item do grid 4xN abaixo das abas
     tap_ratio(adb_bin, 0.125, 0.205, w, h)
     time.sleep(2.0)
 
@@ -272,16 +430,19 @@ def run_shopee_draft_flow(
     trimmed_caption = caption_text[:150].strip()
     if trimmed_caption:
         copy_to_windows_clipboard(trimmed_caption)
-        # KEYCODE_PASTE = 279 (funciona quando o scrcpy sincroniza a área de transferência)
         run_adb(adb_bin, ["shell", "input", "keyevent", "279"], timeout=10)
         time.sleep(0.8)
 
     if save_draft:
         print("Salvando em Rascunhos (sem nunca clicar em Postar)...")
         tap_ratio(adb_bin, 0.079, 0.938, w, h)
-        print("Rascunho salvo! Abra 'Rascunhos' na Shopee para vincular o produto e publicar.")
-    else:
-        print("Pausado na tela 'Adicionar legenda' para você conferir/colar (Ctrl+V), vincular o produto e tocar em 'Rascunhos' ou 'Postar'.")
+        msg = "Rascunho salvo no Shopee Vídeo! Abra 'Rascunhos' no celular para vincular o produto e publicar."
+        print(msg)
+        return {"ok": True, "code": "draft_saved", "step": "rascunhos", "message": msg}
+
+    msg = "Pausado na tela 'Adicionar legenda' para vincular o produto e tocar em 'Rascunhos'."
+    print(msg)
+    return {"ok": True, "code": "ready_for_product", "step": "adicionar_legenda", "message": msg}
 
 
 def main() -> int:
@@ -398,7 +559,9 @@ def main() -> int:
     print(f"3. Produto p/ vincular: {job.get('product_title', '')}")
 
     if args.draft_flow:
-        run_shopee_draft_flow(adb_bin, caption_text=caption_text, save_draft=args.save_draft)
+        ensure_scrcpy_running(adb_bin)
+        flow_res = run_shopee_draft_flow(adb_bin, caption_text=caption_text, save_draft=args.save_draft)
+        return 0 if flow_res.get("ok") else 1
     elif args.open_shopee:
         print("Abrindo app da Shopee no celular...")
         run_adb(adb_bin, ["shell", "monkey", "-p", SHOPEE_PKG, "-c", "android.intent.category.LAUNCHER", "1"])

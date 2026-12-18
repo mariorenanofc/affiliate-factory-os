@@ -69,6 +69,12 @@ import { TemplatesStudioSection } from "../components/TemplatesStudioSection";
 import { AutomationSection } from "../components/AutomationSection";
 import { GrowthSection } from "../components/GrowthSection";
 import { HotOffersDiscovery } from "../components/HotOffersDiscovery";
+import {
+  checkLocalAndroidAgent,
+  sendCreativeToShopeeDraft,
+  type AndroidAgentHealth,
+  type AndroidDraftResult,
+} from "../lib/androidBridge";
 import { SetupGuide } from "../components/SetupGuide";
 import {
   BusinessRuleVisual,
@@ -331,6 +337,24 @@ export default function AffiliateGuidedCockpit() {
   const [studioModalOpen, setStudioModalOpen] = useState<boolean>(false);
   const [rulesSubTab, setRulesSubTab] = useState<"rules" | "vault" | "simulator">("rules");
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
+  const [androidHealth, setAndroidHealth] = useState<AndroidAgentHealth | null>(null);
+  const [androidFeedback, setAndroidFeedback] = useState<AndroidDraftResult | null>(null);
+  const [pushingJobId, setPushingJobId] = useState<number | null>(null);
+  const [pendingStudioSuggestionProduct, setPendingStudioSuggestionProduct] =
+    useState<ProductItem | null>(null);
+  const [pendingDraftSuggestionJob, setPendingDraftSuggestionJob] =
+    useState<CreativeJob | null>(null);
+
+  const refreshAndroidHealth = useCallback(async () => {
+    const health = await checkLocalAndroidAgent();
+    setAndroidHealth(health);
+  }, []);
+
+  useEffect(() => {
+    if (station === "publish") {
+      void refreshAndroidHealth();
+    }
+  }, [station, refreshAndroidHealth]);
 
   const openCopilotWithPrompt = useCallback((prompt: string) => {
     setQueuedCopilotPrompt(prompt);
@@ -627,6 +651,14 @@ export default function AffiliateGuidedCockpit() {
             : `Produto avaliado e salvo com nota ${saved.blue_ocean_score}/99.`
       );
       setShowNewProductForm(false);
+      if (!isEditing) {
+        const hasVideo = creatives.some(
+          (c) => c.product_id === saved.id && Boolean(c.video_url)
+        );
+        if (!hasVideo) {
+          setPendingStudioSuggestionProduct(saved);
+        }
+      }
       void refreshWorkspace();
     } catch (err: unknown) {
       showNotice(extrairMensagemErro(err));
@@ -807,6 +839,9 @@ export default function AffiliateGuidedCockpit() {
       );
       setCreatives((prev) => [createdJob, ...prev]);
       setSelectedCreative(createdJob);
+      if (createdJob.video_url) {
+        setPendingDraftSuggestionJob(createdJob);
+      }
       setStation("publish");
       showNotice("Vídeo vertical 9:16 e textos prontos para você publicar!");
       void refreshWorkspace();
@@ -825,8 +860,25 @@ export default function AffiliateGuidedCockpit() {
   }, [selectedCreative]);
 
   const handlePushToPhoneAdb = async (jobId: number) => {
+    const targetJob =
+      creatives.find((c) => c.id === jobId) ||
+      (selectedCreative?.id === jobId ? selectedCreative : null);
+
     setPushingAdb(true);
+    setPushingJobId(jobId);
+    setAndroidFeedback(null);
     try {
+      if (targetJob && targetJob.video_url) {
+        const res = await sendCreativeToShopeeDraft(targetJob, true);
+        setAndroidFeedback(res);
+        showNotice(res.message);
+        if (res.ok) {
+          setPendingDraftSuggestionJob((prev) => (prev?.id === jobId ? null : prev));
+        }
+        void refreshAndroidHealth();
+        return;
+      }
+
       const res = await apiFetch<{ pushed: boolean; remote_dir: string }>(
         `/api/creatives/${jobId}/push-adb`,
         { method: "POST" }
@@ -836,6 +888,7 @@ export default function AffiliateGuidedCockpit() {
       showNotice(extrairMensagemErro(err));
     } finally {
       setPushingAdb(false);
+      setPushingJobId(null);
     }
   };
 
@@ -1058,6 +1111,9 @@ export default function AffiliateGuidedCockpit() {
         prev.map((c) => (c.id === updated.id ? updated : c))
       );
       setSelectedCreative(updated);
+      if (updated.video_url) {
+        setPendingDraftSuggestionJob(updated);
+      }
       setQueuedFlowClips([]);
       setPreviewMode("mp4");
       showNotice(
@@ -2411,6 +2467,52 @@ export default function AffiliateGuidedCockpit() {
 
             {station === "evaluate" && (
               <div className="space-y-5 animate-ease-out-enter">
+                {pendingStudioSuggestionProduct && (
+                  <div className="bg-orange-50 dark:bg-orange-950/35 border border-commerce-orange/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+                    <div className="space-y-1">
+                      <div className="text-xs font-extrabold text-commerce-orange uppercase tracking-wide flex items-center gap-1.5">
+                        <Sparkles className="w-4 h-4" />
+                        Próximo passo sugerido
+                      </div>
+                      <p className="text-sm font-bold text-slate-900 dark:text-white">
+                        &ldquo;{pendingStudioSuggestionProduct.title}&rdquo; ainda não possui vídeo. Deseja criar um vídeo ou remixar conteúdo com base neste produto?
+                      </p>
+                      <p className="text-xs text-slate-600 dark:text-slate-300">
+                        Você pode abrir a aba Estúdio &amp; Vídeos para escolher o formato ou gerar um vídeo 9:16 agora.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPendingStudioSuggestionProduct(null);
+                          setStation("publish");
+                        }}
+                        className="press-feedback px-3.5 py-2 rounded-xl bg-commerce-orange hover:bg-orange-700 text-white text-xs font-bold"
+                      >
+                        Sim, abrir Estúdio &amp; Vídeos
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const prod = pendingStudioSuggestionProduct;
+                          setPendingStudioSuggestionProduct(null);
+                          void handleCreateVideoFromProduct(prod);
+                        }}
+                        className="press-feedback px-3 py-2 rounded-xl border border-commerce-orange/50 bg-white dark:bg-slate-900 text-commerce-orange text-xs font-bold"
+                      >
+                        Gerar vídeo agora
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingStudioSuggestionProduct(null)}
+                        className="press-feedback px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-600 dark:text-slate-300"
+                      >
+                        Agora não
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {copilotPrefs && (
                   <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-sm">
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
@@ -3070,6 +3172,14 @@ export default function AffiliateGuidedCockpit() {
                   onRemoveCreative={(jobId) => void handleRemoveCreative(jobId)}
                   onNewProduct={() => setStation("evaluate")}
                   onAskCopilot={(prompt) => openCopilotWithPrompt(prompt)}
+                  onSendToShopeeDraft={(job) => void handlePushToPhoneAdb(job.id)}
+                  pushingJobId={pushingJobId}
+                  androidHealth={androidHealth}
+                  onRefreshAndroidHealth={() => void refreshAndroidHealth()}
+                  androidFeedback={androidFeedback}
+                  onDismissAndroidFeedback={() => setAndroidFeedback(null)}
+                  pendingDraftSuggestionJob={pendingDraftSuggestionJob}
+                  onDismissDraftSuggestion={() => setPendingDraftSuggestionJob(null)}
                 />
                 {studioModalOpen && selectedCreative && (
                   <StudioWorkspaceModal

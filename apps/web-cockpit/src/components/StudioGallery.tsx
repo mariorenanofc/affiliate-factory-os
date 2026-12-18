@@ -5,6 +5,7 @@ import {
   Filter,
   Plus,
   Search,
+  Smartphone,
   Sparkles,
   Trash2,
   Video,
@@ -12,6 +13,7 @@ import {
 } from "lucide-react";
 import type { CreativeJob } from "../types/domain";
 import { mediaUrl } from "../lib/api";
+import type { AndroidAgentHealth, AndroidDraftResult } from "../lib/androidBridge";
 import { formatarNumeroPTBR, sanitizarTextoLivre } from "../lib/sanitization";
 import { PaginationBar } from "./ui/UiPrimitives";
 
@@ -21,6 +23,14 @@ interface StudioGalleryProps {
   onRemoveCreative: (jobId: number) => void;
   onNewProduct: () => void;
   onAskCopilot: (prompt: string) => void;
+  onSendToShopeeDraft: (job: CreativeJob) => void;
+  pushingJobId?: number | null;
+  androidHealth?: AndroidAgentHealth | null;
+  onRefreshAndroidHealth?: () => void;
+  androidFeedback?: AndroidDraftResult | null;
+  onDismissAndroidFeedback?: () => void;
+  pendingDraftSuggestionJob?: CreativeJob | null;
+  onDismissDraftSuggestion?: () => void;
 }
 
 type StatusFilter = "ALL" | "ready" | "published";
@@ -32,6 +42,14 @@ export function StudioGallery({
   onRemoveCreative,
   onNewProduct,
   onAskCopilot,
+  onSendToShopeeDraft,
+  pushingJobId = null,
+  androidHealth = null,
+  onRefreshAndroidHealth,
+  androidFeedback = null,
+  onDismissAndroidFeedback,
+  pendingDraftSuggestionJob = null,
+  onDismissDraftSuggestion,
 }: StudioGalleryProps) {
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL");
@@ -74,7 +92,28 @@ export function StudioGallery({
               Clique em um card para abrir o player 9:16, prompts de cenas e publicação no card flutuante.
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onRefreshAndroidHealth && (
+              <button
+                type="button"
+                onClick={onRefreshAndroidHealth}
+                title="Verificar conexão com o Conector Android Local (127.0.0.1:8765)"
+                className={`press-feedback inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold ${
+                  androidHealth?.device?.ok
+                    ? "border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300"
+                    : androidHealth?.ok
+                      ? "border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300"
+                      : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300"
+                }`}
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                {androidHealth?.device?.ok
+                  ? `Celular pronto (${androidHealth.device.serial})`
+                  : androidHealth?.ok
+                    ? "Conector ativo (aguardando USB)"
+                    : "Conector Android offline"}
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>
@@ -200,6 +239,77 @@ export function StudioGallery({
         )}
       </div>
 
+      {/* Fallback automático pós-vídeo pronto -> Enviar para Rascunho Shopee */}
+      {pendingDraftSuggestionJob && pendingDraftSuggestionJob.video_url && (
+        <div className="bg-orange-50 dark:bg-orange-950/35 border border-commerce-orange/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+          <div className="space-y-1">
+            <div className="text-xs font-extrabold text-commerce-orange uppercase tracking-wide flex items-center gap-1.5">
+              <Smartphone className="w-4 h-4" />
+              Próximo passo inteligente
+            </div>
+            <p className="text-sm font-bold text-slate-900 dark:text-white">
+              Vídeo pronto para &ldquo;{pendingDraftSuggestionJob.product_title}&rdquo;! Deseja enviar para Rascunho na sua Shopee Vídeo automaticamente?
+            </p>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              O Conector Android abre o scrcpy, sobe o MP4, cola a descrição com hashtags e salva em Rascunhos (sem publicar).
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={pushingJobId === pendingDraftSuggestionJob.id}
+              onClick={() => onSendToShopeeDraft(pendingDraftSuggestionJob)}
+              className="press-feedback px-3.5 py-2 rounded-xl bg-commerce-orange hover:bg-orange-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              {pushingJobId === pendingDraftSuggestionJob.id
+                ? "Enviando p/ Rascunho..."
+                : "Sim, enviar para Rascunho"}
+            </button>
+            {onDismissDraftSuggestion && (
+              <button
+                type="button"
+                onClick={onDismissDraftSuggestion}
+                className="press-feedback px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-700 dark:text-slate-300"
+              >
+                Agora não (deixar Pronto)
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Retorno inteligente do Conector Android (login, USB, bloqueio, sucesso) */}
+      {androidFeedback && (
+        <div
+          className={`rounded-2xl p-4 border flex items-start justify-between gap-3 ${
+            androidFeedback.ok
+              ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200"
+              : "bg-red-50 dark:bg-red-950/30 border-red-300 dark:border-red-800 text-red-900 dark:text-red-200"
+          }`}
+        >
+          <div className="space-y-1 text-xs">
+            <div className="font-extrabold text-sm flex items-center gap-1.5">
+              <Smartphone className="w-4 h-4" />
+              {androidFeedback.ok
+                ? "Rascunho enviado para o Shopee Vídeo"
+                : `Atenção no celular (${androidFeedback.code})`}
+            </div>
+            <p className="leading-relaxed">{androidFeedback.message}</p>
+          </div>
+          {onDismissAndroidFeedback && (
+            <button
+              type="button"
+              onClick={onDismissAndroidFeedback}
+              className="p-1 rounded-lg hover:bg-black/10 dark:hover:bg-white/10"
+              aria-label="Fechar aviso"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Grade Limpa de Cards */}
       {filteredCreatives.length === 0 ? (
         <div className="bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 rounded-2xl p-8 text-center space-y-3">
@@ -291,16 +401,35 @@ export function StudioGallery({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSelectCreative(job);
-                }}
-                className="press-feedback w-full py-2 px-3 rounded-xl bg-commerce-orange hover:bg-orange-700 text-white text-xs font-bold text-center"
-              >
-                Abrir Estúdio &amp; Ações
-              </button>
+              <div className="flex flex-col gap-1.5">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectCreative(job);
+                  }}
+                  className="press-feedback w-full py-2 px-3 rounded-xl bg-commerce-orange hover:bg-orange-700 text-white text-xs font-bold text-center"
+                >
+                  Abrir Estúdio &amp; Ações
+                </button>
+                {job.video_url && (
+                  <button
+                    type="button"
+                    disabled={pushingJobId === job.id}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSendToShopeeDraft(job);
+                    }}
+                    className="press-feedback w-full py-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:border-commerce-orange text-slate-800 dark:text-slate-200 text-[11px] font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+                    title="Abre scrcpy, envia MP4, cola descrição com hashtags e salva em Rascunhos na Shopee"
+                  >
+                    <Smartphone className="w-3.5 h-3.5 text-commerce-orange" />
+                    {pushingJobId === job.id
+                      ? "Enviando Rascunho..."
+                      : "Enviar Rascunho Shopee"}
+                  </button>
+                )}
+              </div>
             </div>
           ))}
         </div>
