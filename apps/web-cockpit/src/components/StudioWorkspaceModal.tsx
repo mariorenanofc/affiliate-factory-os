@@ -109,9 +109,9 @@ export function StudioWorkspaceModal({
     .trim();
   const scene1Full = rawScene1.startsWith("STRICT REFERENCE FIDELITY")
     ? rawScene1
-    : `STRICT REFERENCE FIDELITY: Keep the exact physical product (${prodShort}) from the attached reference photo unchanged (exact shape, colors, proportions, no invented logos). Style: 9:16 vertical UGC commercial, realistic warm lighting, crisp 4K focus, no on-screen text or watermarks. SCENE 1 (0-4s HOOK): ${rawScene1 || "Natural handheld push-in revealing the product on a clean countertop."} Hook intent: "${creative.hook}".`;
-  const scene2Full = `CONTINUITY FROM SCENE 1 (same exact product ${prodShort}, same lighting & environment). 9:16 vertical UGC, 4s, no text/watermarks. SCENE 2 (4-8s IN USE): Close-up of realistic hands actively using and demonstrating the product in real life with natural motion.`;
-  const scene3Full = `CONTINUITY FROM SCENE 1 (same exact product ${prodShort}, same lighting & environment). 9:16 vertical UGC, 4s, no text/watermarks. SCENE 3 (8-12s DETAIL & PROOF): Smooth macro orbital close-up highlighting material durability, clean finish, and complete product on countertop.`;
+    : `STRICT REFERENCE FIDELITY: Keep the exact physical product (${prodShort}) from the attached reference photo unchanged (exact shape, colors, proportions, no invented logos). Style: 9:16 vertical UGC commercial, realistic warm lighting, crisp 4K focus, no on-screen text or watermarks. SCENE 1 (0-4s HOOK): ${rawScene1 || `Natural handheld push-in revealing ${prodShort} in a real home setting.`} Spoken hook: "${creative.hook}".`;
+  const scene2Full = `CONTINUITY FROM SCENE 1 (exact same ${prodShort}, same lighting & environment). 9:16 vertical UGC, 4s, no text/watermarks. SCENE 2 (4-8s IN USE): Close-up of realistic hands actively operating and testing "${prodShort}" in its real-world use case, showing practical results.`;
+  const scene3Full = `CONTINUITY FROM SCENE 1 (exact same ${prodShort}, same lighting & environment). 9:16 vertical UGC, 4s, no text/watermarks. SCENE 3 (8-12s DETAIL & PROOF): Macro orbital close-up highlighting the build quality, display/finish and complete "${prodShort}" ready for use.`;
   const allScenesFull = `GOAL: Create a 3-scene 9:16 vertical affiliate product showcase for "${prodShort}" using the attached reference image.\n\n[SCENE 1 - 0-4s]\n${scene1Full}\n\n[SCENE 2 - 4-8s]\n${scene2Full}\n\n[SCENE 3 - 8-12s]\n${scene3Full}`;
 
   const shopeeSeoCaption = formatSeoCaption(
@@ -120,7 +120,8 @@ export function StudioWorkspaceModal({
     creative.hashtags_shopee,
     150
   );
-  const musePrompt = `Use o conector do Affiliate Factory para o produto "${prodShort}" (creative_id: ${creative.id}, product_id: ${creative.product_id}).\n1. Gere ou busque 3 takes curtos (9:16, 3-5s cada) seguindo estas cenas:\n\n[TAKE 1 - Gancho]\n${scene1Full}\n\n[TAKE 2 - Uso]\n${scene2Full}\n\n[TAKE 3 - Detalhe]\n${scene3Full}\n\n2. Agrupe os 3 takes em um único vídeo MP4 vertical 9:16 (720x1280) e envie de volta para o criativo #${creative.id} via POST /api/creatives/${creative.id}/attach-video (campo 'file').`;
+  const spokenScript = (creative.narration_script || "").trim() || creative.hook;
+  const musePrompt = `Use o conector do Affiliate Factory para o produto "${creative.product_title}" (creative_id: ${creative.id}, product_id: ${creative.product_id}).\n1. Gere ou busque 3 takes curtos (9:16, 3-5s cada) específicos para "${prodShort}":\n\n[TAKE 1 - Gancho]\n${scene1Full}\n\n[TAKE 2 - Demonstração real de ${prodShort}]\n${scene2Full}\n\n[TAKE 3 - Detalhe e prova de ${prodShort}]\n${scene3Full}\n\n2. Aplique narração em PT-BR específica para "${prodShort}" seguindo este roteiro:\n"${spokenScript}"\n\n3. Agrupe os 3 takes + narração em um único MP4 vertical 9:16 (720x1280) e envie de volta para o criativo #${creative.id} via POST /api/creatives/${creative.id}/attach-video (campo 'file').`;
 
   return (
     <div

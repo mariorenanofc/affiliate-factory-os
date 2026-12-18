@@ -546,8 +546,11 @@ def init_db() -> None:
     ):
         try:
             cur.execute(f"ALTER TABLE products ADD COLUMN {col_def}")
+            if is_postgres():
+                conn.commit()
         except Exception:
-            pass
+            if is_postgres():
+                conn.rollback()
 
     # Performance indexes for high-scale CRM queries (hundreds/thousands of products & jobs)
     for idx_sql in (
@@ -560,14 +563,20 @@ def init_db() -> None:
     ):
         try:
             cur.execute(idx_sql)
+            if is_postgres():
+                conn.commit()
         except Exception:
-            pass
+            if is_postgres():
+                conn.rollback()
 
     # Safe migration for thread_id on existing copilot_messages
     try:
         cur.execute("ALTER TABLE copilot_messages ADD COLUMN thread_id INTEGER NOT NULL DEFAULT 1")
+        if is_postgres():
+            conn.commit()
     except Exception:
-        pass
+        if is_postgres():
+            conn.rollback()
 
     cur.execute("SELECT COUNT(*) as cnt FROM copilot_threads")
     if cur.fetchone()["cnt"] == 0:
