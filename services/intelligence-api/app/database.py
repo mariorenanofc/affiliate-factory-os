@@ -20,8 +20,30 @@ MEDIA_DIR = BASE_DIR / "media"
 DB_PATH = DATA_DIR / "affiliate_os.db"
 
 
+def _load_env_file_var(path: Path, key: str) -> str:
+    if not path.exists():
+        return ""
+    try:
+        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                continue
+            k, v = stripped.split("=", 1)
+            if k.strip() == key:
+                return v.strip().strip('"').strip("'")
+    except Exception:
+        return ""
+    return ""
+
+
 def _get_database_url() -> str:
     url = str(os.environ.get("DATABASE_URL") or "").strip()
+    if not url:
+        for env_path in (BASE_DIR / ".env", BASE_DIR.parent.parent / ".env.local", BASE_DIR.parent.parent / ".env"):
+            url = _load_env_file_var(env_path, "DATABASE_URL")
+            if url:
+                os.environ["DATABASE_URL"] = url
+                break
     if url.startswith("postgres://"):
         url = "postgresql://" + url[len("postgres://") :]
     return url

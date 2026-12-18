@@ -2400,33 +2400,47 @@ async def attach_base_video_endpoint(
 
     audio_rel = str(job.get("audio_url") or "")
     audio_path = MEDIA_DIR / audio_rel.removeprefix("/media/")
-    if not audio_path.exists():
-        raise HTTPException(status_code=400, detail="Áudio de locução deste pacote não foi encontrado.")
 
-    captions = job.get("captions_json") or []
-    if not isinstance(captions, list):
-        captions = []
-    duration_sec = float(job.get("duration_sec") or 12.0)
-    hook = str(job.get("hook") or "")
+    renders_dir = MEDIA_DIR / "renders"
+    renders_dir.mkdir(parents=True, exist_ok=True)
     job_slug = f"job_{job_id}_{uuid.uuid4().hex[:6]}"
+    render_engine = "hybrid_flow_ffmpeg"
 
-    out_mp4 = await asyncio.to_thread(
-        compose_base_video_with_narration,
-        base_video_path,
-        audio_path,
-        captions,
-        hook,
-        duration_sec,
-        job_slug,
-    )
-    if not out_mp4.exists():
-        raise HTTPException(status_code=500, detail="Não foi possível compor o vídeo final com FFmpeg.")
+    if audio_rel and audio_path.exists():
+        captions = job.get("captions_json") or []
+        if not isinstance(captions, list):
+            captions = []
+        duration_sec = float(job.get("duration_sec") or 12.0)
+        hook = str(job.get("hook") or "")
+        try:
+            out_mp4 = await asyncio.to_thread(
+                compose_base_video_with_narration,
+                base_video_path,
+                audio_path,
+                captions,
+                hook,
+                duration_sec,
+                job_slug,
+            )
+        except Exception:
+            out_mp4 = renders_dir / f"{job_slug}.mp4"
+            shutil.copy2(base_video_path, out_mp4)
+            render_engine = "direct_upload_mp4"
+        if not out_mp4.exists():
+            out_mp4 = renders_dir / f"{job_slug}.mp4"
+            shutil.copy2(base_video_path, out_mp4)
+            render_engine = "direct_upload_mp4"
+    else:
+        # Disco efêmero sem áudio em cache ou clipe já finalizado: usa o MP4 enviado diretamente
+        out_mp4 = renders_dir / f"{job_slug}{base_video_path.suffix or '.mp4'}"
+        shutil.copy2(base_video_path, out_mp4)
+        render_engine = "direct_upload_mp4"
 
     new_video_url = f"/media/renders/{out_mp4.name}"
     conn = get_conn()
     conn.execute(
         "UPDATE creative_jobs SET video_url = ?, render_engine = ? WHERE id = ?",
-        (new_video_url, "hybrid_flow_ffmpeg", job_id),
+        (new_video_url, render_engine, job_id),
     )
     conn.commit()
     updated = conn.execute(

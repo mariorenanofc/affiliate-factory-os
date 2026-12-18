@@ -9,6 +9,7 @@ enviem o vídeo MP4 para o celular, colem a legenda e salvem como Rascunho na Sh
 
 from __future__ import annotations
 
+import base64
 import json
 import sys
 import urllib.request
@@ -85,11 +86,12 @@ def process_draft_request(payload: Dict[str, Any]) -> Dict[str, Any]:
     scrcpy_ok, scrcpy_msg = bridge.ensure_scrcpy_running(adb_bin)
 
     video_url = str(payload.get("video_url") or "").strip()
+    video_b64 = str(payload.get("video_base64") or "").strip()
     caption = str(payload.get("caption") or "").strip()
     creative_id = payload.get("creative_id") or 0
     save_draft = bool(payload.get("save_draft", True))
 
-    if not video_url:
+    if not video_url and not video_b64:
         return {
             "ok": False,
             "code": "missing_video",
@@ -101,15 +103,27 @@ def process_draft_request(payload: Dict[str, Any]) -> Dict[str, Any]:
     tmp_dir.mkdir(parents=True, exist_ok=True)
     local_mp4 = tmp_dir / f"draft_creative_{creative_id}.mp4"
 
-    try:
-        download_video(video_url, local_mp4)
-    except Exception as exc:
-        return {
-            "ok": False,
-            "code": "download_failed",
-            "step": "download",
-            "message": f"Falha ao baixar o vídeo para o PC: {exc}",
-        }
+    if video_b64:
+        try:
+            raw_b64 = video_b64.split(",", 1)[1] if "," in video_b64 else video_b64
+            local_mp4.write_bytes(base64.b64decode(raw_b64))
+        except Exception as exc:
+            return {
+                "ok": False,
+                "code": "decode_failed",
+                "step": "decode",
+                "message": f"Falha ao ler o arquivo MP4 enviado do PC: {exc}",
+            }
+    else:
+        try:
+            download_video(video_url, local_mp4)
+        except Exception as exc:
+            return {
+                "ok": False,
+                "code": "download_failed",
+                "step": "download",
+                "message": f"Falha ao baixar o vídeo para o PC: {exc}",
+            }
 
     bridge.run_adb(adb_bin, ["shell", "mkdir", "-p", bridge.REMOTE_MEDIA_DIR])
     remote_path = f"{bridge.REMOTE_MEDIA_DIR}/{local_mp4.name}"

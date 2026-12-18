@@ -62,7 +62,8 @@ export async function sendCreativeToShopeeDraft(
     return {
       ok: false,
       code: "missing_video",
-      message: "Este criativo ainda não possui vídeo MP4 pronto.",
+      message:
+        "Este criativo ainda não possui vídeo MP4 pronto. Use 'Enviar MP4 do PC -> Rascunho Shopee' ou gere o vídeo primeiro.",
     };
   }
 
@@ -86,7 +87,43 @@ export async function sendCreativeToShopeeDraft(
       code: "agent_offline",
       step: "agent_check",
       message:
-        "Conector Android offline neste computador. Execute 'Iniciar_Conector_Android.bat' na pasta do projeto com o celular conectado via USB.",
+        "Conector Android offline neste computador. Abra o AffiliateFactory.exe na Área de Trabalho com o celular conectado via USB.",
+    };
+  }
+}
+
+export async function sendLocalFileToShopeeDraft(
+  job: CreativeJob,
+  file: File,
+  saveDraft = true
+): Promise<AndroidDraftResult> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("Falha ao ler arquivo MP4."));
+    reader.readAsDataURL(file);
+  });
+
+  try {
+    const res = await fetch(`${LOCAL_ANDROID_AGENT_URL}/draft`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        creative_id: job.id,
+        product_title: job.product_title,
+        video_base64: dataUrl,
+        caption: buildShopeeDraftCaption(job),
+        save_draft: saveDraft,
+      }),
+    });
+    return (await res.json()) as AndroidDraftResult;
+  } catch {
+    return {
+      ok: false,
+      code: "agent_offline",
+      step: "agent_check",
+      message:
+        "Conector Android offline neste computador. Abra o AffiliateFactory.exe na Área de Trabalho com o celular conectado via USB.",
     };
   }
 }

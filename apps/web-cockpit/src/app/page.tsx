@@ -72,6 +72,7 @@ import { HotOffersDiscovery } from "../components/HotOffersDiscovery";
 import {
   checkLocalAndroidAgent,
   sendCreativeToShopeeDraft,
+  sendLocalFileToShopeeDraft,
   type AndroidAgentHealth,
   type AndroidDraftResult,
 } from "../lib/androidBridge";
@@ -864,26 +865,47 @@ export default function AffiliateGuidedCockpit() {
       creatives.find((c) => c.id === jobId) ||
       (selectedCreative?.id === jobId ? selectedCreative : null);
 
+    if (!targetJob) {
+      showNotice("Criativo não encontrado para envio ao celular.");
+      return;
+    }
+
     setPushingAdb(true);
     setPushingJobId(jobId);
     setAndroidFeedback(null);
     try {
-      if (targetJob && targetJob.video_url) {
-        const res = await sendCreativeToShopeeDraft(targetJob, true);
-        setAndroidFeedback(res);
-        showNotice(res.message);
-        if (res.ok) {
-          setPendingDraftSuggestionJob((prev) => (prev?.id === jobId ? null : prev));
-        }
-        void refreshAndroidHealth();
-        return;
+      const res = await sendCreativeToShopeeDraft(targetJob, true);
+      setAndroidFeedback(res);
+      showNotice(res.message);
+      if (res.ok) {
+        setPendingDraftSuggestionJob((prev) => (prev?.id === jobId ? null : prev));
       }
+      void refreshAndroidHealth();
+    } catch (err: unknown) {
+      showNotice(extrairMensagemErro(err));
+    } finally {
+      setPushingAdb(false);
+      setPushingJobId(null);
+    }
+  };
 
-      const res = await apiFetch<{ pushed: boolean; remote_dir: string }>(
-        `/api/creatives/${jobId}/push-adb`,
-        { method: "POST" }
-      );
-      showNotice(`Enviado para o celular em ${res.remote_dir} (já aparece na Galeria)!`);
+  const handleSendLocalMp4ToShopee = async (jobId: number, file: File) => {
+    const targetJob =
+      creatives.find((c) => c.id === jobId) ||
+      (selectedCreative?.id === jobId ? selectedCreative : null);
+    if (!targetJob) {
+      showNotice("Criativo não encontrado para envio ao celular.");
+      return;
+    }
+
+    setPushingAdb(true);
+    setPushingJobId(jobId);
+    setAndroidFeedback(null);
+    try {
+      const res = await sendLocalFileToShopeeDraft(targetJob, file, true);
+      setAndroidFeedback(res);
+      showNotice(res.message);
+      void refreshAndroidHealth();
     } catch (err: unknown) {
       showNotice(extrairMensagemErro(err));
     } finally {
@@ -3200,6 +3222,9 @@ export default function AffiliateGuidedCockpit() {
                     onAttachBaseVideo={(jobId, files) => void handleAttachBaseVideo(jobId, files)}
                     pushingAdb={pushingAdb}
                     onPushToPhoneAdb={(jobId) => void handlePushToPhoneAdb(jobId)}
+                    onSendLocalMp4ToShopee={(jobId, file) =>
+                      void handleSendLocalMp4ToShopee(jobId, file)
+                    }
                     onConfirmPublished={(jobId) => void handleConfirmPublished(jobId)}
                     viewsInput={viewsInput}
                     onViewsInputChange={setViewsInput}

@@ -41,6 +41,7 @@ interface StudioWorkspaceModalProps {
   onAttachBaseVideo: (jobId: number, files: File[]) => void;
   pushingAdb: boolean;
   onPushToPhoneAdb: (jobId: number) => void;
+  onSendLocalMp4ToShopee?: (jobId: number, file: File) => void;
   onConfirmPublished: (jobId: number) => void;
   viewsInput: number;
   onViewsInputChange: (v: number) => void;
@@ -73,6 +74,7 @@ export function StudioWorkspaceModal({
   onAttachBaseVideo,
   pushingAdb,
   onPushToPhoneAdb,
+  onSendLocalMp4ToShopee,
   onConfirmPublished,
   viewsInput,
   onViewsInputChange,
@@ -543,6 +545,35 @@ export function StudioWorkspaceModal({
                         Baixar MP4
                       </a>
                     </div>
+                  </div>
+                )}
+
+                {onSendLocalMp4ToShopee && (
+                  <div className="bg-orange-50/70 dark:bg-orange-950/25 border border-commerce-orange/30 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="text-xs">
+                      <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <Smartphone className="w-4 h-4 text-commerce-orange" />
+                        Enviar MP4 direto do PC para Rascunho Shopee (sem depender do Render)
+                      </div>
+                      <p className="text-slate-600 dark:text-slate-300 mt-0.5">
+                        Selecione um vídeo pronto do seu computador para enviar via AffiliateFactory.exe direto ao celular com a legenda acima.
+                      </p>
+                    </div>
+                    <label className="press-feedback cursor-pointer bg-commerce-orange hover:bg-orange-700 text-white font-bold px-3.5 py-2 rounded-xl text-xs inline-flex items-center gap-1.5 shrink-0">
+                      <Smartphone className="w-3.5 h-3.5" />
+                      {pushingAdb ? "Enviando..." : "Escolher MP4 -> Rascunho"}
+                      <input
+                        type="file"
+                        accept="video/mp4,video/*"
+                        disabled={pushingAdb}
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) onSendLocalMp4ToShopee(creative.id, f);
+                          e.currentTarget.value = "";
+                        }}
+                      />
+                    </label>
                   </div>
                 )}
 
