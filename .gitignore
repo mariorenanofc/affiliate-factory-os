@@ -23,3 +23,8 @@ services/intelligence-api/*.db
 .env.local
 .env.production
 *.log
+.neon
+
+AffiliateFactory.exe
+tmp_build/
+tmp_android_drafts/
