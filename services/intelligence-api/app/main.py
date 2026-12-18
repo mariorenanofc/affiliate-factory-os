@@ -2249,7 +2249,7 @@ def _save_narration_lesson(category: str, product_title: str, feedback: str) -> 
         },
     )
     lessons = lessons[:25]
-    set_setting("narration_feedback_lessons", json.dumps(lessons, ensure_ascii=False))
+    update_settings({"narration_feedback_lessons": json.dumps(lessons, ensure_ascii=False)})
     return len(lessons)
 
 
