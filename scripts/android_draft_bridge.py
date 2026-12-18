@@ -53,6 +53,9 @@ def find_adb() -> Optional[str]:
     return None
 
 
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
 def run_adb(adb_bin: str, args: List[str], timeout: int = 30) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [adb_bin, *args],
@@ -60,6 +63,7 @@ def run_adb(adb_bin: str, args: List[str], timeout: int = 30) -> subprocess.Comp
         text=True,
         timeout=timeout,
         check=False,
+        creationflags=_NO_WINDOW,
     )
 
 
@@ -85,6 +89,7 @@ def is_scrcpy_running() -> bool:
             text=True,
             timeout=5,
             check=False,
+            creationflags=_NO_WINDOW,
         )
         return "scrcpy.exe" in (res.stdout or "").lower()
     res = subprocess.run(["pgrep", "-x", "scrcpy"], capture_output=True, check=False)

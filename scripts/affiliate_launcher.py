@@ -58,6 +58,7 @@ class AffiliateLauncherApp:
         self.http_server: Optional[ThreadingHTTPServer] = None
         self.local_procs: List[subprocess.Popen[bytes]] = []
         self.closing = False
+        self._poll_in_flight = False
 
         self.root.title("Affiliate Factory — Central Única")
         self.root.geometry("560x520")
@@ -228,29 +229,36 @@ class AffiliateLauncherApp:
     def _poll_status(self) -> None:
         if self.closing:
             return
+        if self._poll_in_flight:
+            self.root.after(5000, self._poll_status)
+            return
+        self._poll_in_flight = True
 
         def _check() -> None:
-            health = agent.get_health_payload()
-            adb_ok = bool(health.get("adb_found"))
-            scrcpy_ok = bool(health.get("scrcpy_found"))
-            dev = health.get("device") or {}
-            dev_ok = bool(dev.get("ok"))
-            dev_msg = str(dev.get("message") or "Aguardando celular...")
+            try:
+                health = agent.get_health_payload()
+                adb_ok = bool(health.get("adb_found"))
+                scrcpy_ok = bool(health.get("scrcpy_found"))
+                dev = health.get("device") or {}
+                dev_ok = bool(dev.get("ok"))
+                dev_msg = str(dev.get("message") or "Aguardando celular...")
 
-            def _apply() -> None:
-                self.lbl_adb.configure(
-                    text=f"ADB: {'OK ✓' if adb_ok else 'Não encontrado'}  |  scrcpy: {'OK ✓' if scrcpy_ok else 'Não encontrado'}",
-                    fg="#34D399" if (adb_ok and scrcpy_ok) else "#FBBF24",
-                )
-                self.lbl_device.configure(
-                    text=f"Celular USB: {dev_msg}",
-                    fg="#34D399" if dev_ok else "#F87171",
-                )
+                def _apply() -> None:
+                    self.lbl_adb.configure(
+                        text=f"ADB: {'OK ✓' if adb_ok else 'Não encontrado'}  |  scrcpy: {'OK ✓' if scrcpy_ok else 'Não encontrado'}",
+                        fg="#34D399" if (adb_ok and scrcpy_ok) else "#FBBF24",
+                    )
+                    self.lbl_device.configure(
+                        text=f"Celular USB: {dev_msg}",
+                        fg="#34D399" if dev_ok else "#F87171",
+                    )
 
-            self.root.after(0, _apply)
+                self.root.after(0, _apply)
+            finally:
+                self._poll_in_flight = False
 
         threading.Thread(target=_check, daemon=True).start()
-        self.root.after(4000, self._poll_status)
+        self.root.after(5000, self._poll_status)
 
     def open_vercel(self) -> None:
         self._log(f"Abrindo plataforma na Vercel: {VERCEL_URL}")
@@ -309,9 +317,15 @@ class AffiliateLauncherApp:
                 self.http_server.shutdown()
             except Exception:
                 pass
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         for p in self.local_procs:
             try:
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, check=False)
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(p.pid)],
+                    capture_output=True,
+                    check=False,
+                    creationflags=creation_flags,
+                )
             except Exception:
                 pass
         self.root.destroy()
