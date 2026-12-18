@@ -569,6 +569,26 @@ def generate_viral_creative_copy(
         }
         domain_variants = niche_scripts.get(niche_key, niche_scripts["geral"])
 
+        title_low = (product_title or "").lower()
+        if "balança" in title_low or "balanca" in title_low:
+            domain_variants = [
+                (
+                    "Você ainda mede ingredientes no olho e erra a receita?",
+                    f"Com a {short_name}, você pesa de 1 grama até 10 quilos com precisão na hora, usa a função Tara para zerar o peso do pote e acerta dieta, marmitas e receitas sem desperdício. Toca na sacolinha laranja aqui embaixo para garantir a sua!",
+                ),
+                (
+                    "Pare de errar a medida nas receitas e marmitas!",
+                    f"A {short_name} mostra o peso exato no visor digital, tem função Tara para descontar a vasilha e cabe em qualquer gaveta. Toca na sacolinha laranja aqui embaixo para conferir enquanto ainda tem estoque!",
+                ),
+            ]
+        elif "seladora" in title_low:
+            domain_variants = [
+                (
+                    "Chega de alimento murcho porque o pacote ficou aberto!",
+                    f"Com a {short_name}, você sela qualquer embalagem em segundos, conserva crocância e evita desperdício na cozinha. Toca na sacolinha laranja aqui embaixo para garantir a sua!",
+                )
+            ]
+
         if angle == "curiosity":
             seed_idx += 1
         elif angle == "direct_review":
