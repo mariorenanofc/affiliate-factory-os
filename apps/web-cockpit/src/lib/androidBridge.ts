@@ -1,5 +1,4 @@
 import { mediaUrl } from "./api";
-import { formatSeoCaption } from "./sanitization";
 import type { CreativeJob } from "../types/domain";
 
 export const LOCAL_ANDROID_AGENT_URL = "http://127.0.0.1:8765";
@@ -45,13 +44,29 @@ export async function checkLocalAndroidAgent(): Promise<AndroidAgentHealth | nul
   }
 }
 
-export function buildShopeeDraftCaption(job: CreativeJob): string {
-  return formatSeoCaption(
-    job.hook,
-    job.product_title,
-    job.hashtags_shopee,
-    150
-  );
+export function buildShopeeDraftCaption(job: CreativeJob, maxLen = 150): string {
+  const tags = (job.hashtags_shopee || "")
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t.startsWith("#"))
+    .slice(0, 3)
+    .join(" ");
+  const cleanHook = (job.hook || "").trim().replace(/\s+/g, " ");
+  const shortProd = (job.product_title || "").trim().split(/\s+/).slice(0, 4).join(" ");
+
+  const fullCandidate = `${cleanHook} — ${shortProd} ${tags}`.replace(/\s+/g, " ").trim();
+  if (fullCandidate.length <= maxLen) return fullCandidate;
+
+  const hookPlusTags = `${cleanHook} ${tags}`.replace(/\s+/g, " ").trim();
+  if (hookPlusTags.length <= maxLen) return hookPlusTags;
+
+  const reserveForTags = tags ? tags.length + 1 : 0;
+  const maxHookLen = Math.max(20, maxLen - reserveForTags - 1);
+  const trimmedHook =
+    cleanHook.length > maxHookLen
+      ? `${cleanHook.slice(0, maxHookLen).trimEnd()}…`
+      : cleanHook;
+  return `${trimmedHook} ${tags}`.trim().slice(0, maxLen);
 }
 
 export async function sendCreativeToShopeeDraft(
