@@ -1,20 +1,217 @@
 const API = "https://affiliate-factory-api.onrender.com";
 
 let activeUrl = "";
+let activeTabId = null;
+let loadedOffers = [];
+
+function isDaytimeWindow() {
+  const h = new Date().getHours();
+  return h >= 8 && h < 22;
+}
+
+function getStorage(keys) {
+  return new Promise((resolve) => chrome.storage.local.get(keys, resolve));
+}
+
+function setStorage(obj) {
+  return new Promise((resolve) => chrome.storage.local.set(obj, resolve));
+}
+
+async function injectWhatsAppText(tabId, text, autoSend) {
+  const results = await chrome.scripting.executeScript({
+    target: { tabId },
+    args: [text, autoSend],
+    func: (msgText, shouldSend) => {
+      const box =
+        document.querySelector('footer div[contenteditable="true"][data-tab="10"]') ||
+        document.querySelector('footer div[contenteditable="true"]') ||
+        document.querySelector('div[role="textbox"][contenteditable="true"]');
+      if (!box) {
+        return { ok: false, error: "Abra um grupo no WhatsApp Web antes de enviar." };
+      }
+      box.focus();
+      document.execCommand("selectAll", false, null);
+      document.execCommand("insertText", false, msgText);
+      box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+
+      if (shouldSend) {
+        setTimeout(() => {
+          const sendBtn =
+            document.querySelector('button[data-testid="send"]') ||
+            document.querySelector('span[data-icon="send"]')?.closest("button") ||
+            document.querySelector('button[aria-label="Enviar"]');
+          if (sendBtn) sendBtn.click();
+        }, 350);
+      }
+      return { ok: true };
+    },
+  });
+  return results && results[0] ? results[0].result : { ok: false, error: "Falha ao acessar WhatsApp Web." };
+}
 
 document.addEventListener("DOMContentLoaded", () => {
   const urlEl = document.getElementById("tabUrl");
   const statusEl = document.getElementById("status");
+  const modeBadge = document.getElementById("modeBadge");
+  const tabCapture = document.getElementById("tabCapture");
+  const tabWhatsapp = document.getElementById("tabWhatsapp");
+  const panelCapture = document.getElementById("panelCapture");
+  const panelWhatsapp = document.getElementById("panelWhatsapp");
+
   const btnGen = document.getElementById("btnGenerate");
   const btnCopy = document.getElementById("btnCopy");
   const resultArea = document.getElementById("resultArea");
   const dispatchOut = document.getElementById("dispatchOut");
   const storyPreview = document.getElementById("storyPreview");
 
+  const cooldownSelect = document.getElementById("cooldownSelect");
+  const cooldownInfo = document.getElementById("cooldownInfo");
+  const btnRefreshQueue = document.getElementById("btnRefreshQueue");
+  const btnAutoSendNext = document.getElementById("btnAutoSendNext");
+  const waQueueList = document.getElementById("waQueueList");
+
+  function switchTab(mode) {
+    const isWa = mode === "whatsapp";
+    tabCapture.classList.toggle("active", !isWa);
+    tabWhatsapp.classList.toggle("active", isWa);
+    panelCapture.style.display = isWa ? "none" : "block";
+    panelWhatsapp.style.display = isWa ? "block" : "none";
+    modeBadge.textContent = isWa ? "WhatsApp Web" : "Capturador";
+    if (isWa) {
+      void updateCooldownBanner();
+      void loadReadyOffers();
+    }
+  }
+
+  tabCapture.addEventListener("click", () => switchTab("capture"));
+  tabWhatsapp.addEventListener("click", () => switchTab("whatsapp"));
+
+  async function updateCooldownBanner() {
+    const st = await getStorage(["lastWaSentAt", "waCooldownMin"]);
+    if (st.waCooldownMin) cooldownSelect.value = String(st.waCooldownMin);
+    const minMs = Number(cooldownSelect.value || 45) * 60 * 1000;
+    const last = Number(st.lastWaSentAt || 0);
+    if (!isDaytimeWindow()) {
+      cooldownInfo.textContent = "Pausado fora da janela segura (08h–22h).";
+      return { canAuto: false, waitMin: 0 };
+    }
+    if (last && Date.now() - last < minMs) {
+      const waitMin = Math.ceil((minMs - (Date.now() - last)) / 60000);
+      cooldownInfo.textContent = `Aguarde ${waitMin} min para o próximo envio automático.`;
+      return { canAuto: false, waitMin };
+    }
+    cooldownInfo.textContent = "Janela e intervalo liberados para envio seguro.";
+    return { canAuto: true, waitMin: 0 };
+  }
+
+  cooldownSelect.addEventListener("change", () => {
+    void setStorage({ waCooldownMin: Number(cooldownSelect.value || 45) });
+    void updateCooldownBanner();
+  });
+
+  async function sendOfferToGroup(offer, autoSend) {
+    if (!activeUrl.includes("web.whatsapp.com") || !activeTabId) {
+      statusEl.textContent = "Abra web.whatsapp.com e entre no grupo primeiro.";
+      return;
+    }
+    const res = await injectWhatsAppText(activeTabId, offer.text, autoSend);
+    if (!res || !res.ok) {
+      statusEl.textContent = res?.error || "Não foi possível escrever no WhatsApp Web.";
+      return;
+    }
+    if (autoSend) {
+      await setStorage({ lastWaSentAt: Date.now() });
+      if (offer.dispatchId) {
+        await fetch(`${API}/api/scheduler/${offer.dispatchId}/mark-sent`, { method: "POST" }).catch(() => {});
+      }
+      statusEl.textContent = "Oferta enviada no grupo! Cooldown anti-ban iniciado.";
+      void updateCooldownBanner();
+      void loadReadyOffers();
+    } else {
+      statusEl.textContent = "Oferta colada na caixa do grupo! Confira e aperte Enter.";
+    }
+  }
+
+  async function loadReadyOffers() {
+    waQueueList.innerHTML = '<div class="box">Buscando ofertas prontas...</div>';
+    try {
+      const [schedRes, prodRes] = await Promise.all([
+        fetch(`${API}/api/scheduler`),
+        fetch(`${API}/api/products`),
+      ]);
+      const schedData = schedRes.ok ? await schedRes.json() : { upcoming: [] };
+      const prodData = prodRes.ok ? await prodRes.json() : [];
+
+      const queueOffers = (schedData.upcoming || [])
+        .filter((d) => d.payload_text)
+        .map((d) => ({
+          dispatchId: d.id,
+          label: `Fila #${d.id} (${d.channel === "whatsapp_queue" ? "WhatsApp" : "Agendado"})`,
+          text: d.payload_text,
+        }));
+
+      const productOffers = (Array.isArray(prodData) ? prodData : [])
+        .filter((p) => p.affiliate_url && p.compliance_status !== "blocked")
+        .slice(0, 8)
+        .map((p) => ({
+          dispatchId: null,
+          label: `Produto #${p.id} • R$ ${Number(p.price || 0).toFixed(2).replace(".", ",")}`,
+          text: `🔥 *${p.title}*\n💸 *Por R$ ${Number(p.price || 0).toFixed(2).replace(".", ",")}*\n\n👉 Link oficial: ${p.affiliate_url}\n\n_Promoção sujeita a alteração de preço e estoque._`,
+        }));
+
+      loadedOffers = queueOffers.length > 0 ? queueOffers : productOffers;
+
+      if (loadedOffers.length === 0) {
+        waQueueList.innerHTML = '<div class="box">Nenhuma oferta na fila ainda. Peça ao Muse ou cadastre produtos.</div>';
+        return;
+      }
+
+      waQueueList.innerHTML = "";
+      loadedOffers.forEach((offer) => {
+        const card = document.createElement("div");
+        card.className = "queue-item";
+        const preview = offer.text.length > 150 ? `${offer.text.slice(0, 150)}...` : offer.text;
+        card.innerHTML = `
+          <div style="font-size:10px;font-weight:700;color:#fb923c;margin-bottom:4px;">${offer.label}</div>
+          <p></p>
+          <div class="queue-actions">
+            <button class="wa-paste" type="button">Colar no Grupo</button>
+            <button class="wa-btn" type="button">Enviar Agora</button>
+          </div>
+        `;
+        card.querySelector("p").textContent = preview;
+        card.querySelector(".wa-paste").addEventListener("click", () => void sendOfferToGroup(offer, false));
+        card.querySelector(".wa-btn").addEventListener("click", () => void sendOfferToGroup(offer, true));
+        waQueueList.appendChild(card);
+      });
+    } catch {
+      waQueueList.innerHTML = '<div class="box">Erro ao buscar ofertas na API do Render.</div>';
+    }
+  }
+
+  btnRefreshQueue.addEventListener("click", () => void loadReadyOffers());
+
+  btnAutoSendNext.addEventListener("click", async () => {
+    const check = await updateCooldownBanner();
+    if (!check.canAuto) {
+      statusEl.textContent = cooldownInfo.textContent;
+      return;
+    }
+    if (!loadedOffers.length) {
+      statusEl.textContent = "Nenhuma oferta pronta para enviar.";
+      return;
+    }
+    await sendOfferToGroup(loadedOffers[0], true);
+  });
+
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     const tab = tabs[0];
     activeUrl = tab && tab.url ? tab.url : "";
+    activeTabId = tab ? tab.id : null;
     urlEl.textContent = activeUrl || "Nenhuma URL detectada.";
+    if (activeUrl.includes("web.whatsapp.com")) {
+      switchTab("whatsapp");
+    }
   });
 
   btnGen.addEventListener("click", async () => {

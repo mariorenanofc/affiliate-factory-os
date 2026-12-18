@@ -5,11 +5,11 @@
     <title>Affiliate Factory OS</title>
     <style>
       body {
-        width: 340px;
+        width: 370px;
         margin: 0;
         padding: 14px;
         font-family: system-ui, -apple-system, sans-serif;
-        background: #0f172a;
+        background: #0b1120;
         color: #f8fafc;
       }
       .hdr {
@@ -27,19 +27,63 @@
         font-weight: 700;
         background: #ea580c;
         color: #fff;
-        padding: 2px 7px;
+        padding: 2px 8px;
         border-radius: 999px;
       }
-      .box {
+      .tabs {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+        margin-bottom: 10px;
+      }
+      .tab-btn {
         background: #1e293b;
+        color: #cbd5e1;
         border: 1px solid #334155;
+        padding: 8px;
+        border-radius: 10px;
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      .tab-btn.active {
+        background: #ea580c;
+        color: #fff;
+        border-color: #ea580c;
+      }
+      .box {
+        background: #111827;
+        border: 1px solid #1e293b;
         border-radius: 12px;
         padding: 10px;
         margin-bottom: 10px;
         font-size: 11px;
-        word-break: break-all;
+        word-break: break-word;
       }
-      button {
+      .guard {
+        background: #064e3b33;
+        border: 1px solid #05966966;
+        border-radius: 12px;
+        padding: 10px;
+        margin-bottom: 10px;
+        font-size: 11px;
+      }
+      .guard-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-top: 6px;
+      }
+      select {
+        background: #0b1120;
+        color: #f8fafc;
+        border: 1px solid #334155;
+        border-radius: 8px;
+        padding: 4px 6px;
+        font-size: 11px;
+      }
+      button.primary {
         width: 100%;
         border: 0;
         border-radius: 10px;
@@ -51,13 +95,66 @@
         color: #fff;
       }
       button.sec {
-        background: #334155;
+        width: 100%;
+        border: 1px solid #334155;
+        border-radius: 10px;
+        padding: 8px;
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+        background: #1e293b;
+        color: #f8fafc;
         margin-top: 6px;
+      }
+      button.wa-btn {
+        border: 0;
+        border-radius: 8px;
+        padding: 6px 8px;
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+        background: #16a34a;
+        color: #fff;
+      }
+      button.wa-paste {
+        border: 1px solid #334155;
+        border-radius: 8px;
+        padding: 6px 8px;
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+        background: #1e293b;
+        color: #e2e8f0;
+      }
+      .queue-list {
+        max-height: 230px;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .queue-item {
+        background: #111827;
+        border: 1px solid #1e293b;
+        border-radius: 10px;
+        padding: 9px;
+      }
+      .queue-item p {
+        margin: 0 0 6px;
+        font-size: 11px;
+        color: #cbd5e1;
+        line-height: 1.35;
+        white-space: pre-line;
+      }
+      .queue-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
       }
       textarea {
         width: 100%;
         box-sizing: border-box;
-        min-height: 110px;
+        min-height: 100px;
         margin-top: 8px;
         background: #0b141a;
         color: #e2e8f0;
@@ -69,7 +166,8 @@
       #status {
         font-size: 11px;
         color: #fb923c;
-        margin-top: 8px;
+        margin: 8px 0;
+        min-height: 16px;
       }
       img#storyPreview {
         width: 140px;
@@ -83,16 +181,53 @@
   <body>
     <div class="hdr">
       <span class="title">Affiliate Factory OS</span>
-      <span class="badge">Capturador</span>
+      <span class="badge" id="modeBadge">Capturador</span>
     </div>
+
+    <div class="tabs">
+      <button class="tab-btn active" id="tabCapture" type="button">Capturar Produto</button>
+      <button class="tab-btn" id="tabWhatsapp" type="button">Modo WhatsApp Web</button>
+    </div>
+
     <div class="box" id="tabUrl">Lendo aba atual...</div>
-    <button id="btnGenerate">Gerar Promoção + Story 9:16</button>
     <div id="status"></div>
-    <div id="resultArea" style="display: none;">
-      <textarea id="dispatchOut"></textarea>
-      <button class="sec" id="btnCopy">Copiar Texto de Disparo</button>
-      <img id="storyPreview" alt="Story PNG" />
+
+    <!-- ABA 1: CAPTURADOR SHOPEE / ML -->
+    <div id="panelCapture">
+      <button class="primary" id="btnGenerate" type="button">Gerar Promoção + Story 9:16</button>
+      <div id="resultArea" style="display: none;">
+        <textarea id="dispatchOut"></textarea>
+        <button class="sec" id="btnCopy" type="button">Copiar Texto de Disparo</button>
+        <img id="storyPreview" alt="Story PNG" />
+      </div>
     </div>
+
+    <!-- ABA 2: MODO WHATSAPP WEB -->
+    <div id="panelWhatsapp" style="display: none;">
+      <div class="guard">
+        <div><strong>Proteção Anti-Ban Ativa</strong> (08h–22h)</div>
+        <div id="cooldownInfo" style="color: #94a3b8; margin-top: 3px;">
+          Pronto para envio seguro.
+        </div>
+        <div class="guard-row">
+          <span>Intervalo mínimo:</span>
+          <select id="cooldownSelect">
+            <option value="30">30 min (mínimo seguro)</option>
+            <option value="45" selected>45 min (recomendado)</option>
+            <option value="60">60 min (conservador)</option>
+          </select>
+        </div>
+        <button class="sec" id="btnAutoSendNext" type="button">
+          Enviar Próxima Oferta Segura no Grupo
+        </button>
+      </div>
+
+      <button class="sec" id="btnRefreshQueue" type="button" style="margin-top: 0; margin-bottom: 8px;">
+        Atualizar Ofertas Prontas (Muse &amp; Painel)
+      </button>
+      <div class="queue-list" id="waQueueList"></div>
+    </div>
+
     <script src="popup.js"></script>
   </body>
 </html>

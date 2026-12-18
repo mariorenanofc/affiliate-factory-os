@@ -1595,6 +1595,18 @@ async def send_scheduled_dispatch_now(dispatch_id: int) -> Dict[str, Any]:
     return await execute_dispatch_item(dispatch_id)
 
 
+@app.post("/api/scheduler/{dispatch_id}/mark-sent")
+def mark_scheduled_dispatch_sent(dispatch_id: int) -> Dict[str, Any]:
+    conn = get_conn()
+    conn.execute(
+        "UPDATE scheduled_dispatches SET status = 'sent' WHERE id = ?",
+        (dispatch_id,),
+    )
+    conn.commit()
+    conn.close()
+    return {"ok": True, "id": dispatch_id, "status": "sent"}
+
+
 @app.delete("/api/scheduler/{dispatch_id}")
 def delete_scheduled_dispatch(dispatch_id: int) -> Dict[str, Any]:
     conn = get_conn()

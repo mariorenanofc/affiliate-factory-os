@@ -1,16 +1,17 @@
 {
   "manifest_version": 3,
-  "name": "Affiliate Factory OS — Capturador de Ofertas",
-  "version": "1.0.0",
-  "description": "Gere Story 9:16, texto de disparo e salve produtos direto da página da Shopee ou Mercado Livre.",
-  "permissions": ["activeTab"],
+  "name": "Affiliate Factory OS — Capturador & WhatsApp",
+  "version": "1.1.0",
+  "description": "Capture ofertas da Shopee/ML e envie a fila de promoções no WhatsApp Web com proteção anti-ban.",
+  "permissions": ["activeTab", "scripting", "storage"],
   "host_permissions": [
     "https://affiliate-factory-api.onrender.com/*",
     "http://127.0.0.1:8000/*",
-    "http://localhost:8000/*"
+    "http://localhost:8000/*",
+    "https://web.whatsapp.com/*"
   ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Gerar Promoção no Affiliate Factory"
+    "default_title": "Affiliate Factory OS"
   }
 }
