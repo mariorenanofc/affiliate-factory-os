@@ -247,3 +247,47 @@ def enrich_dispatch_item(item: Dict[str, Any]) -> Dict[str, Any]:
     item["scheduled_for_sp"] = format_sp_iso(sched_utc)
     item["is_due"] = sched_utc <= utc_now
     return item
+
+
+def auto_heal_whatsapp_queue(conn: Any) -> int:
+    """Preenche media_url/target_group/product_id faltantes em itens antigos da fila WhatsApp."""
+    rows = conn.execute(
+        """
+        SELECT id, product_id, payload_text, media_url, target_group
+        FROM scheduled_dispatches
+        WHERE channel = 'whatsapp_queue' AND status IN ('pending', 'failed')
+          AND (media_url = '' OR media_url LIKE '/media/%' OR target_group = '')
+        LIMIT 25
+        """
+    ).fetchall()
+    healed = 0
+    for r in rows:
+        cur_media = str(r["media_url"] or "").strip()
+        cur_group = str(r["target_group"] or "").strip()
+        cur_pid = int(r["product_id"]) if r["product_id"] else None
+        # Se media_url atual é /media/... efêmero, tenta resolver URL externa permanente
+        search_media = "" if cur_media.startswith("/media/") else cur_media
+        new_pid, new_media, new_group = resolve_dispatch_assets(
+            conn,
+            product_id=cur_pid,
+            payload_text=str(r["payload_text"] or ""),
+            media_url=search_media,
+            target_group=cur_group,
+            channel="whatsapp_queue",
+        )
+        final_media = new_media or cur_media
+        final_group = new_group or cur_group
+        final_pid = new_pid or cur_pid
+        if final_media != cur_media or final_group != cur_group or final_pid != cur_pid:
+            conn.execute(
+                """
+                UPDATE scheduled_dispatches
+                SET product_id = ?, media_url = ?, target_group = ?
+                WHERE id = ?
+                """,
+                (final_pid, final_media, final_group, r["id"]),
+            )
+            healed += 1
+    if healed:
+        conn.commit()
+    return healed

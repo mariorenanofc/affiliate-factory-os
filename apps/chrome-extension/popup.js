@@ -43,12 +43,13 @@ async function getOpenWhatsAppGroupTitle(tabId) {
   }
 }
 
-async function fetchImageAsDataUrl(imageUrl) {
+async function fetchSingleImageAsDataUrl(imageUrl) {
   if (!imageUrl) return "";
   try {
     const res = await fetch(imageUrl);
     if (!res.ok) return "";
     const blob = await res.blob();
+    if (!blob.type.startsWith("image/")) return "";
     return await new Promise((resolve) => {
       const reader = new FileReader();
       reader.onloadend = () => resolve(typeof reader.result === "string" ? reader.result : "");
@@ -58,6 +59,23 @@ async function fetchImageAsDataUrl(imageUrl) {
   } catch {
     return "";
   }
+}
+
+async function fetchImageAsDataUrl(imageUrl, fallbackUrl = "") {
+  const candidates = [];
+  if (imageUrl) candidates.push(imageUrl);
+  if (fallbackUrl && fallbackUrl !== imageUrl) candidates.push(fallbackUrl);
+  for (const cand of candidates) {
+    const direct = await fetchSingleImageAsDataUrl(cand);
+    if (direct) return direct;
+    if (cand.startsWith("https://")) {
+      const proxied = await fetchSingleImageAsDataUrl(
+        `${API}/api/media/proxy?url=${encodeURIComponent(cand)}`
+      );
+      if (proxied) return proxied;
+    }
+  }
+  return "";
 }
 
 async function injectWhatsAppText(tabId, text, imageDataUrl, autoSend, expectedGroup) {
@@ -405,7 +423,7 @@ document.addEventListener("DOMContentLoaded", () => {
         return;
       }
       statusEl.textContent = "Baixando foto do produto para envio seguro...";
-      imgData = await fetchImageAsDataUrl(offer.imageUrl);
+      imgData = await fetchImageAsDataUrl(offer.imageUrl, offer.fallbackImageUrl || "");
       if (!imgData) {
         const msg = "Falha ao baixar imagem do produto. Nada foi enviado para evitar post sem foto.";
         if (claimed) await reportDispatchFailure(offer.dispatchId, instanceId, msg);
@@ -494,16 +512,20 @@ document.addEventListener("DOMContentLoaded", () => {
       };
 
       const queueOffers = (schedData.upcoming || [])
-        .filter((d) => d.payload_text)
+        .filter((d) => d.payload_text && d.channel === "whatsapp_queue")
         .sort((a, b) => String(a.scheduled_for_utc || a.scheduled_for || "").localeCompare(String(b.scheduled_for_utc || b.scheduled_for || "")))
         .map((d) => {
           const prod = d.product_id ? prodById.get(d.product_id) : null;
+          const prodImg = resolveImg(prod?.image_url || "");
+          const rawMedia = resolveImg(d.media_url || "");
+          const primaryImg = rawMedia && !rawMedia.includes("/media/") ? rawMedia : (prodImg || rawMedia);
           const spIso = String(d.scheduled_for_sp || "");
           const schedLabel = spIso.length >= 16 ? `${spIso.slice(8, 10)}/${spIso.slice(5, 7)} ${spIso.slice(11, 16)}` : "Agora";
           return {
             dispatchId: d.id,
             productId: d.product_id || null,
-            imageUrl: resolveImg(d.media_url || prod?.image_url || ""),
+            imageUrl: primaryImg,
+            fallbackImageUrl: prodImg,
             targetGroup: String(d.target_group || "").trim(),
             status: String(d.status || "pending"),
             isDue: d.is_due !== false,

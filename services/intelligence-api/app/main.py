@@ -1606,12 +1606,36 @@ def resolve_public_rotator(slug: str) -> Dict[str, Any]:
     }
 
 
+@app.get("/api/media/proxy")
+async def proxy_external_image(url: str = Query(...)) -> Response:
+    import httpx
+
+    safe_url = url_segura(url)
+    if not safe_url or not safe_url.startswith("https://"):
+        raise HTTPException(status_code=400, detail="URL de imagem inválida.")
+    try:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client_http:
+            resp = await client_http.get(
+                safe_url,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+            )
+        ctype = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip()
+        if resp.status_code != 200 or not ctype.startswith("image/"):
+            raise HTTPException(status_code=404, detail="Imagem indisponível.")
+        return Response(content=resp.content, media_type=ctype)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=502, detail="Falha ao baixar imagem externa.")
+
+
 @app.get("/api/scheduler")
 def list_scheduled_dispatches(
     profile_id: int = Query(default=1),
     due_only: bool = Query(default=False),
 ) -> Dict[str, Any]:
     from app.services.scheduler_service import (
+        auto_heal_whatsapp_queue,
         enrich_dispatch_item,
         get_whatsapp_antiban_status,
         release_expired_locks,
@@ -1620,6 +1644,7 @@ def list_scheduled_dispatches(
     conn = get_conn()
     _restore_expired_flash_sales(conn)
     release_expired_locks(conn)
+    auto_heal_whatsapp_queue(conn)
     rows = conn.execute(
         "SELECT * FROM scheduled_dispatches WHERE profile_id = ? ORDER BY id DESC LIMIT 150",
         (profile_id,),
