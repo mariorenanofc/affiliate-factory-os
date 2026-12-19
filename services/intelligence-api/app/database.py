@@ -905,7 +905,7 @@ def init_db() -> None:
     if is_postgres():
         for tbl in ("copilot_threads", "niche_profiles", "products", "creative_jobs"):
             try:
-                cur.execute(
+                conn.execute(
                     f"SELECT setval(pg_get_serial_sequence('{tbl}', 'id'), COALESCE((SELECT MAX(id) FROM {tbl}), 1))"
                 )
             except Exception:
@@ -954,7 +954,7 @@ def update_settings(updates: Dict[str, str]) -> Dict[str, str]:
     if is_postgres():
         for tbl in ("copilot_threads", "niche_profiles", "products", "creative_jobs"):
             try:
-                cur.execute(
+                conn.execute(
                     f"SELECT setval(pg_get_serial_sequence('{tbl}', 'id'), COALESCE((SELECT MAX(id) FROM {tbl}), 1))"
                 )
             except Exception:
