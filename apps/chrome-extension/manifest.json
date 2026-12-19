@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Affiliate Factory OS — Capturador & WhatsApp",
-  "version": "1.2.0",
-  "description": "Capture ofertas da Shopee/ML e envie a fila de promoções no WhatsApp Web com proteção anti-ban.",
+  "version": "1.2.1",
+  "description": "Capture ofertas (Shopee, Mercado Livre, Amazon, AliExpress, TikTok) e envie no WhatsApp Web com proteção anti-ban.",
   "permissions": ["activeTab", "scripting", "storage"],
   "host_permissions": [
     "https://affiliate-factory-api.onrender.com/*",

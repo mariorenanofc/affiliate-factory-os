@@ -362,7 +362,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   btnGen.addEventListener("click", async () => {
     if (!activeUrl || !activeUrl.startsWith("http")) {
-      statusEl.textContent = "Abra um produto da Shopee ou Mercado Livre.";
+      statusEl.textContent = "Abra um produto (Shopee, Mercado Livre, Amazon, AliExpress ou TikTok).";
       return;
     }
     statusEl.textContent = "Lendo produto e gerando Story...";
@@ -403,7 +403,7 @@ document.addEventListener("DOMContentLoaded", () => {
       dispatchOut.value = storyData.dispatch_text || "";
       storyPreview.src = `${API}${storyData.story_url}`;
       resultArea.style.display = "block";
-      statusEl.textContent = "Pronto! Produto salvo e Story gerado.";
+      statusEl.textContent = `Pronto! Produto (${info.platform || "loja"}) salvo e Story gerado.`;
     } catch (err) {
       statusEl.textContent =
         err && err.message ? err.message : "Erro ao conectar com a API do Affiliate Factory.";

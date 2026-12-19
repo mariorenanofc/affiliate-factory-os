@@ -448,6 +448,8 @@ async def inspect_product_url(
     commission_rate: float = 15.0,
     app_id: str = "",
     app_secret: str = "",
+    amazon_tag: str = "",
+    meli_tag: str = "",
 ) -> Dict[str, Any]:
     """
     Modo Híbrido Dia 1: Aceita um único Link de Afiliado (curto ou longo) da Shopee ou Mercado Livre,
@@ -520,7 +522,18 @@ async def inspect_product_url(
             continue
 
     combined_urls = f"{clean_url} {resolved_url}".lower()
-    platform = "mercadolivre" if ("mercadolivre" in combined_urls or "mercadolibre" in combined_urls or "meli" in combined_urls) else "shopee"
+    if any(k in combined_urls for k in ("mercadolivre", "mercadolibre", "meli.la")):
+        platform = "mercadolivre"
+    elif any(k in combined_urls for k in ("amazon.", "amzn.to", "amzlink.to")):
+        platform = "amazon"
+    elif any(k in combined_urls for k in ("aliexpress.", "s.click.aliexpress.")):
+        platform = "aliexpress"
+    elif "tiktok.com" in combined_urls:
+        platform = "tiktok"
+    elif any(k in combined_urls for k in ("shopee.", "shp.ee")):
+        platform = "shopee"
+    else:
+        platform = "outros"
 
     sales_count = 85
     shopee_ids = re.search(r"/(?:opaanlp|product)/(\d+)/(\d+)", resolved_url) or re.search(
@@ -635,7 +648,10 @@ async def inspect_product_url(
     # 3. Fallback inteligente pelo slug da URL de destino (ignorando rotas internas e códigos curtos de encurtador)
     if not title:
         resolved_host = urlparse(resolved_url).netloc.lower()
-        is_shortener = any(d in resolved_host for d in ("s.shopee.", "shp.ee", "mercadolivre.com/sec", "meli.la"))
+        is_shortener = any(
+            d in resolved_host
+            for d in ("s.shopee.", "shp.ee", "mercadolivre.com/sec", "meli.la", "amzn.to", "amzlink.to", "s.click.aliexpress.", "vt.tiktok.")
+        )
         path_part = urlparse(resolved_url).path.strip("/")
         slug = path_part.split("/")[0] if path_part else ""
         if slug.lower() in {"opaanlp", "product", "universal-link", "m", "sec"} or is_shortener:
@@ -668,6 +684,16 @@ async def inspect_product_url(
             )
             if generated_short:
                 affiliate_url = generated_short
+    elif platform == "amazon" and amazon_tag:
+        is_amz_short = any(d in clean_url.lower() for d in ("amzn.to", "amzlink.to"))
+        if not is_amz_short:
+            base_amz = (resolved_url or clean_url).split("?")[0]
+            affiliate_url = f"{base_amz}?tag={amazon_tag.strip()}"
+    elif platform == "mercadolivre" and meli_tag:
+        is_ml_short = any(d in clean_url.lower() for d in ("meli.la", "/sec/"))
+        if not is_ml_short and "matt_word=" not in clean_url:
+            sep = "&" if "?" in clean_url else "?"
+            affiliate_url = f"{clean_url}{sep}matt_word={meli_tag.strip()}"
 
     return {
         "title": title,
