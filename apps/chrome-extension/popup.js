@@ -531,6 +531,61 @@ document.addEventListener("DOMContentLoaded", () => {
         }
       }
 
+      // 1b. Se estiver no Mercado Livre, tenta clicar em "Compartilhar" na barra de Afiliados para capturar o link curto https://meli.la/...
+      let mlShortAffiliateUrl = "";
+      if (activeTabId && activeUrl.includes("mercadolivre.com")) {
+        try {
+          const mlRes = await chrome.scripting.executeScript({
+            target: { tabId: activeTabId },
+            func: () =>
+              new Promise((resolve) => {
+                const findMeliUrl = () => {
+                  const fields = document.querySelectorAll('[role="dialog"] textarea, [role="dialog"] input, textarea');
+                  for (const el of fields) {
+                    const m = String(el.value || el.textContent || "").match(/https:\/\/(?:meli\.la|mercadolivre\.com\/sec)\/[A-Za-z0-9_-]+/);
+                    if (m) return m[0];
+                  }
+                  return "";
+                };
+
+                const existing = findMeliUrl();
+                if (existing) {
+                  resolve(existing);
+                  return;
+                }
+
+                const nav = document.querySelector('nav[aria-label*="Afiliado" i]') || document;
+                const btns = Array.from(nav.querySelectorAll("button"));
+                const shareBtn = btns.find((b) => (b.textContent || "").trim().toLowerCase() === "compartilhar");
+                if (!shareBtn) {
+                  resolve("");
+                  return;
+                }
+                shareBtn.click();
+
+                let tries = 0;
+                const timer = setInterval(() => {
+                  tries += 1;
+                  const found = findMeliUrl();
+                  if (found || tries >= 12) {
+                    clearInterval(timer);
+                    const closeBtn = document.querySelector('[role="dialog"] button[aria-label="close" i], [role="dialog"] button');
+                    if (found && closeBtn && (closeBtn.getAttribute("aria-label") || "").toLowerCase().includes("close")) {
+                      closeBtn.click();
+                    }
+                    resolve(found);
+                  }
+                }, 150);
+              }),
+          });
+          if (mlRes && mlRes[0] && mlRes[0].result) {
+            mlShortAffiliateUrl = String(mlRes[0].result || "").trim();
+          }
+        } catch {
+          // segue sem meli.la se a barra não estiver presente
+        }
+      }
+
       const r1 = await fetch(`${API}/api/products/inspect-url`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -560,7 +615,7 @@ document.addEventListener("DOMContentLoaded", () => {
           platform: info.platform || (activeUrl.includes("mercadolivre") ? "mercadolivre" : "shopee"),
           category: "Casa & Cozinha",
           original_url: info.original_url || activeUrl,
-          affiliate_url: info.affiliate_url || activeUrl,
+          affiliate_url: mlShortAffiliateUrl || info.affiliate_url || activeUrl,
           price: finalPrice,
           normal_price: isFlash && Number.isFinite(normalPriceVal) && normalPriceVal > 0 ? normalPriceVal : null,
           flash_sale_ends_at: endsAtIso,
