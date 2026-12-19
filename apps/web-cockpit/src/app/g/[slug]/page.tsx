@@ -31,5 +31,10 @@ export default async function PublicGroupRotatorPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  return <GroupLandingClient slug={slug} />;
+  const metaPixelId = (
+    process.env.NEXT_META_PIXEL_ID ||
+    process.env.META_PIXEL_ID ||
+    ""
+  ).trim();
+  return <GroupLandingClient slug={slug} metaPixelId={metaPixelId} />;
 }

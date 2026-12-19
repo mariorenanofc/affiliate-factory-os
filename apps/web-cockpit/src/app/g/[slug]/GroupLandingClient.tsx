@@ -34,15 +34,19 @@ const DEFAULT_VIP_FALLBACK: RotatorResolveResponse = {
   invite_url: "https://chat.whatsapp.com/FxWaDI1o7R91bbYygA5ixU",
 };
 
-const META_PIXEL_ID = process.env.NEXT_PUBLIC_META_PIXEL_ID || "";
-
 declare global {
   interface Window {
     fbq?: (...args: unknown[]) => void;
   }
 }
 
-export function GroupLandingClient({ slug }: { slug: string }) {
+export function GroupLandingClient({
+  slug,
+  metaPixelId = "",
+}: {
+  slug: string;
+  metaPixelId?: string;
+}) {
   const isVipSlug = slug === "ofertas-vip";
 
   const [target, setTarget] = useState<RotatorResolveResponse | null>(
@@ -96,7 +100,7 @@ export function GroupLandingClient({ slug }: { slug: string }) {
 
   return (
     <main className="min-h-screen bg-[#09090b] text-slate-100 flex items-center justify-center p-3 sm:p-5 relative overflow-hidden">
-      {META_PIXEL_ID && (
+      {metaPixelId && (
         <Script id="meta-pixel-init" strategy="afterInteractive">
           {`
             !function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?
@@ -104,7 +108,7 @@ export function GroupLandingClient({ slug }: { slug: string }) {
             n.push=n;n.loaded=!0;n.version='2.0';n.queue=[];t=b.createElement(e);t.async=!0;
             t.src=v;s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}(window,
             document,'script','https://connect.facebook.net/en_US/fbevents.js');
-            fbq('init', '${META_PIXEL_ID}');
+            fbq('init', '${metaPixelId}');
             fbq('track', 'PageView');
           `}
         </Script>
