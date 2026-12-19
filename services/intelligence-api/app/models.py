@@ -11,6 +11,10 @@ class SettingsUpdateRequest(BaseModel):
     amazon_tag: Optional[str] = None
     youtube_api_key: Optional[str] = None
     default_voice: Optional[str] = None
+    google_drive_client_id: Optional[str] = None
+    google_drive_client_secret: Optional[str] = None
+    google_drive_refresh_token: Optional[str] = None
+    google_drive_folder_id: Optional[str] = None
     video_engine_mode: Optional[str] = None
     has_shopee_account: Optional[str] = None
     has_meli_account: Optional[str] = None

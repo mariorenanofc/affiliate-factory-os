@@ -3309,7 +3309,14 @@ def delete_creative(job_id: int) -> Dict[str, Any]:
 def read_settings_masked() -> Dict[str, Any]:
     raw = get_all_settings()
     masked: Dict[str, Any] = {}
-    secret_keys = {"gemini_api_key", "shopee_app_secret", "meli_access_token", "youtube_api_key"}
+    secret_keys = {
+        "gemini_api_key",
+        "shopee_app_secret",
+        "meli_access_token",
+        "youtube_api_key",
+        "google_drive_client_secret",
+        "google_drive_refresh_token",
+    }
     for k, v in raw.items():
         if k in secret_keys:
             masked[k] = f"••••{v[-4:]}" if len(v) >= 6 else ("Configurada" if v else "")
