@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from app.database import get_all_settings, get_conn, row_to_dict
-from app.services.trends_radar import fetch_shopee_live_offers
+from app.services.trends_radar import fetch_shopee_affiliate_offers
 
 CATEGORIES_META: List[Dict[str, str]] = [
     {"slug": "kitchen", "label": "Cozinha", "query": "utensilios cozinha"},
@@ -143,13 +143,13 @@ async def build_offers_catalog(
     effective_query = search.strip() or cat_query_map.get(category, "") or "organizador casa cozinha"
 
     shopee_task = (
-        fetch_shopee_live_offers(
+        fetch_shopee_affiliate_offers(
             app_id=app_id,
             app_secret=app_secret,
             keyword=effective_query,
             limit=20,
         )
-        if (not seller or seller == "shopee")
+        if (app_id and app_secret and (not seller or seller == "shopee"))
         else asyncio.sleep(0, result=[])
     )
     ml_task = (
