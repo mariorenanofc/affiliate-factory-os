@@ -745,6 +745,27 @@ async def inspect_url_endpoint(req: UrlInspectRequest) -> Dict[str, Any]:
     )
 
 
+@app.get("/api/offers/catalog")
+async def get_offers_catalog_endpoint(
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=30, ge=1, le=60),
+    search: str = Query(default=""),
+    seller: str = Query(default=""),
+    category: str = Query(default=""),
+    sortBy: str = Query(default="default"),
+) -> Dict[str, Any]:
+    from app.services.offers_catalog import build_offers_catalog
+
+    return await build_offers_catalog(
+        page=page,
+        limit=limit,
+        search=search,
+        seller=seller,
+        category=category,
+        sort_by=sortBy,
+    )
+
+
 @app.get("/api/products/shopee-discover")
 async def shopee_discover_endpoint(keyword: str = Query(default="organizador")) -> Dict[str, Any]:
     cfg = get_all_settings()

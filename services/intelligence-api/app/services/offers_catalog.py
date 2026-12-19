@@ -1,0 +1,283 @@
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Dict, List, Optional
+
+import httpx
+
+from app.database import get_all_settings, get_conn, row_to_dict
+from app.services.trends_radar import fetch_shopee_live_offers
+
+CATEGORIES_META: List[Dict[str, str]] = [
+    {"slug": "kitchen", "label": "Cozinha", "query": "utensilios cozinha"},
+    {"slug": "baby", "label": "Bebês", "query": "bebe enxoval"},
+    {"slug": "food", "label": "Alimentos", "query": "alimentos suplementos"},
+    {"slug": "electronics", "label": "Eletrônicos", "query": "eletronicos fone bluetooth"},
+    {"slug": "automotive", "label": "Automotivo", "query": "acessorios automotivos"},
+    {"slug": "toys", "label": "Brinquedos", "query": "brinquedos infantil"},
+    {"slug": "tools", "label": "Ferramentas", "query": "ferramentas parafusadeira"},
+    {"slug": "computers", "label": "Computadores", "query": "teclado mouse gamer"},
+    {"slug": "pets", "label": "Animais", "query": "pet cachorro gato"},
+    {"slug": "phones", "label": "Celulares", "query": "celular smartphone"},
+    {"slug": "home", "label": "Casa", "query": "organizador casa"},
+    {"slug": "beauty", "label": "Beleza", "query": "perfume maquiagem"},
+    {"slug": "fashion", "label": "Moda", "query": "tenis jaqueta moda"},
+    {"slug": "sports", "label": "Esportes", "query": "academia garrafa esportes"},
+    {"slug": "games", "label": "Games", "query": "controle gamer console"},
+    {"slug": "books", "label": "Livros", "query": "livros mais vendidos"},
+]
+
+STORES_META: List[Dict[str, str]] = [
+    {"slug": "mercadolivre", "name": "Mercado Livre", "short": "ML", "color": "#eab308"},
+    {"slug": "shopee", "name": "Shopee", "short": "S", "color": "#ea580c"},
+    {"slug": "amazon", "name": "Amazon", "short": "a", "color": "#2563eb"},
+    {"slug": "tiktok", "name": "TikTok Shop", "short": "TT", "color": "#ec4899"},
+    {"slug": "aliexpress", "name": "AliExpress", "short": "AE", "color": "#ef4444"},
+    {"slug": "magalu", "name": "Magalu", "short": "M", "color": "#0284c7"},
+    {"slug": "shein", "name": "Shein", "short": "SH", "color": "#1e293b"},
+    {"slug": "netshoes", "name": "Netshoes", "short": "N", "color": "#7c3aed"},
+    {"slug": "kabum", "name": "KaBuM!", "short": "K", "color": "#f97316"},
+    {"slug": "boticario", "name": "O Boticário", "short": "B", "color": "#10b981"},
+    {"slug": "natura", "name": "Natura", "short": "Na", "color": "#f59e0b"},
+    {"slug": "nike", "name": "Nike", "short": "Nk", "color": "#334155"},
+]
+
+
+def _fmt_brl(value: float) -> str:
+    return f"R$ {value:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _infer_category_slug(title: str, fallback: str = "home") -> str:
+    low = (title or "").lower()
+    mapping = [
+        ("kitchen", ("cozinha", "balança", "air fryer", "panela", "seladora", "garrafa", "cafeteira")),
+        ("electronics", ("fone", "bluetooth", "smartwatch", "caixa de som", "tv", "eletr")),
+        ("phones", ("celular", "iphone", "smartphone", "carregador", "capinha")),
+        ("computers", ("notebook", "teclado", "mouse", "monitor", "ssd")),
+        ("beauty", ("perfume", "maquiagem", "creme", "escova", "secador", "beleza")),
+        ("fashion", ("mochila", "tênis", "tenis", "bolsa", "camiseta", "jaqueta", "roupa")),
+        ("sports", ("academia", "treino", "halter", "bicicleta", "esporte")),
+        ("tools", ("furadeira", "parafusadeira", "ferramenta", "broca", "chave")),
+        ("automotive", ("carro", "automotivo", "moto", "aspirador portátil")),
+        ("pets", ("pet", "cachorro", "gato", "ração")),
+        ("baby", ("bebê", "bebe", "fralda", "infantil")),
+        ("home", ("estante", "prateleira", "organizador", "casa", "cama", "tapete", "mop")),
+    ]
+    for slug, kws in mapping:
+        if any(k in low for k in kws):
+            return slug
+    return fallback
+
+
+async def _fetch_mercadolivre_public(query: str, limit: int = 16, meli_tag: str = "") -> List[Dict[str, Any]]:
+    q = (query or "achadinhos casa").strip()
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            res = await client.get(
+                "https://api.mercadolibre.com/sites/MLB/search",
+                params={"q": q, "limit": limit},
+                headers={"User-Agent": "AffiliateFactoryOS/1.0"},
+            )
+            if res.status_code != 200:
+                return []
+            results = res.json().get("results") or []
+    except Exception:
+        return []
+
+    out: List[Dict[str, Any]] = []
+    for idx, item in enumerate(results):
+        title = str(item.get("title") or "").strip()
+        price = float(item.get("price") or 0)
+        if not title or price <= 0:
+            continue
+        orig_price = item.get("original_price")
+        price_from = (
+            _fmt_brl(float(orig_price))
+            if orig_price and float(orig_price) > price
+            else None
+        )
+        discount_pct = (
+            int(round((1 - price / float(orig_price)) * 100))
+            if orig_price and float(orig_price) > price
+            else 0
+        )
+        thumb = str(item.get("thumbnail") or "").replace("http://", "https://").replace("-I.jpg", "-O.jpg")
+        link = str(item.get("permalink") or "")
+        if link and meli_tag and "matt_word=" not in link:
+            sep = "&" if "?" in link else "?"
+            link = f"{link}{sep}matt_word={meli_tag}"
+        cat_slug = _infer_category_slug(title, "home")
+        out.append(
+            {
+                "id": f"ml_{item.get('id', idx)}",
+                "title": title,
+                "image": thumb,
+                "price": _fmt_brl(price),
+                "priceValue": price,
+                "priceFrom": price_from,
+                "discountPct": discount_pct,
+                "category": cat_slug,
+                "seller": "mercadolivre",
+                "link": link,
+                "isTrending": idx < 4 or discount_pct >= 20,
+                "commissionRate": 10.0,
+            }
+        )
+    return out
+
+
+async def build_offers_catalog(
+    page: int = 1,
+    limit: int = 30,
+    search: str = "",
+    seller: str = "",
+    category: str = "",
+    sort_by: str = "default",
+) -> Dict[str, Any]:
+    cfg = get_all_settings()
+    app_id = cfg.get("shopee_app_id", "")
+    app_secret = cfg.get("shopee_app_secret", "")
+    meli_tag = cfg.get("meli_affiliate_tag") or cfg.get("meli_tag", "")
+
+    cat_query_map = {c["slug"]: c["query"] for c in CATEGORIES_META}
+    effective_query = search.strip() or cat_query_map.get(category, "") or "organizador casa cozinha"
+
+    shopee_task = (
+        fetch_shopee_live_offers(
+            app_id=app_id,
+            app_secret=app_secret,
+            keyword=effective_query,
+            limit=20,
+        )
+        if (not seller or seller == "shopee")
+        else asyncio.sleep(0, result=[])
+    )
+    ml_task = (
+        _fetch_mercadolivre_public(effective_query, limit=20, meli_tag=meli_tag)
+        if (not seller or seller == "mercadolivre")
+        else asyncio.sleep(0, result=[])
+    )
+
+    shopee_raw, ml_items = await asyncio.gather(shopee_task, ml_task)
+
+    items: List[Dict[str, Any]] = []
+
+    for idx, s in enumerate(shopee_raw or []):
+        price = float(s.get("price") or 0)
+        if price <= 0:
+            continue
+        cat_slug = _infer_category_slug(str(s.get("title") or ""), category or "home")
+        items.append(
+            {
+                "id": f"sp_{idx}_{abs(hash(s.get('original_url') or s.get('title'))) % 100000}",
+                "title": str(s.get("title") or ""),
+                "image": str(s.get("image_url") or ""),
+                "price": _fmt_brl(price),
+                "priceValue": price,
+                "priceFrom": None,
+                "discountPct": 0,
+                "category": cat_slug,
+                "seller": "shopee",
+                "link": str(s.get("affiliate_url") or s.get("original_url") or ""),
+                "isTrending": idx < 5 or float(s.get("sales_count") or 0) >= 100,
+                "commissionRate": float(s.get("commission_rate") or 12.0),
+            }
+        )
+
+    items.extend(ml_items)
+
+    # Inclui produtos salvos no CRM (Amazon, TikTok, AliExpress, Shopee, ML) para enriquecer multi-loja
+    conn = get_conn()
+    db_rows = conn.execute(
+        "SELECT * FROM products WHERE compliance_status != 'blocked' ORDER BY id DESC LIMIT 40"
+    ).fetchall()
+    conn.close()
+    for r in db_rows:
+        d = row_to_dict(r)
+        if not d:
+            continue
+        price = float(d.get("price") or 0)
+        norm = float(d.get("normal_price") or 0)
+        disc = int(round((1 - price / norm) * 100)) if norm > price > 0 else 0
+        items.append(
+            {
+                "id": f"crm_{d['id']}",
+                "productId": d["id"],
+                "title": str(d.get("title") or ""),
+                "image": str(d.get("image_url") or ""),
+                "price": _fmt_brl(price),
+                "priceValue": price,
+                "priceFrom": _fmt_brl(norm) if norm > price else None,
+                "discountPct": disc,
+                "category": _infer_category_slug(str(d.get("title") or ""), "home"),
+                "seller": str(d.get("platform") or "shopee").lower(),
+                "link": str(d.get("affiliate_url") or d.get("original_url") or ""),
+                "isTrending": bool(d.get("is_flash_sale")) or int(d.get("blue_ocean_score") or 0) >= 75,
+                "commissionRate": float(d.get("commission_rate") or 12.0),
+            }
+        )
+
+    # Filtros exatos
+    q_low = search.strip().lower()
+    filtered = []
+    for it in items:
+        if seller and it["seller"] != seller:
+            continue
+        if category and it["category"] != category and not search.strip():
+            continue
+        if q_low and q_low not in it["title"].lower() and q_low not in it["seller"]:
+            # Mantém itens retornados da busca ao vivo da Shopee/ML mesmo se palavra parcial
+            if str(it["id"]).startswith("crm_"):
+                continue
+        filtered.append(it)
+
+    if sort_by == "price_asc":
+        filtered.sort(key=lambda x: x["priceValue"])
+    elif sort_by == "discount_desc":
+        filtered.sort(key=lambda x: (x["discountPct"], x["isTrending"]), reverse=True)
+    else:
+        filtered.sort(key=lambda x: (x["isTrending"], x["discountPct"]), reverse=True)
+
+    total = len(filtered)
+    safe_limit = max(1, min(60, limit))
+    total_pages = max(1, (total + safe_limit - 1) // safe_limit)
+    safe_page = max(1, min(page, total_pages))
+    start = (safe_page - 1) * safe_limit
+    paged = filtered[start : start + safe_limit]
+
+    # Spotlights (Casa, Beleza, Moda, Esportes) com até 4 thumbnails cada
+    def _pick_spotlight(slug: str, label: str) -> Dict[str, Any]:
+        pool = [x for x in items if x["category"] == slug and x["image"]]
+        if len(pool) < 4:
+            pool = pool + [x for x in items if x["image"] and x not in pool]
+        return {
+            "slug": slug,
+            "label": label,
+            "items": [
+                {
+                    "id": x["id"],
+                    "title": x["title"],
+                    "image": x["image"],
+                    "price": x["price"],
+                }
+                for x in pool[:4]
+            ],
+        }
+
+    spotlights = [
+        _pick_spotlight("home", "Casa"),
+        _pick_spotlight("beauty", "Beleza"),
+        _pick_spotlight("fashion", "Moda"),
+        _pick_spotlight("sports", "Esportes"),
+    ]
+
+    return {
+        "data": paged,
+        "total": total,
+        "page": safe_page,
+        "limit": safe_limit,
+        "total_pages": total_pages,
+        "spotlights": spotlights,
+        "categories": CATEGORIES_META,
+        "stores": STORES_META,
+    }
