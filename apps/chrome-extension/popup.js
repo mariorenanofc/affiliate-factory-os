@@ -225,9 +225,18 @@ document.addEventListener("DOMContentLoaded", () => {
       if (offer.dispatchId) {
         await fetch(`${API}/api/scheduler/${offer.dispatchId}/mark-sent`, { method: "POST" }).catch(() => {});
       }
+      if (offer.productId) {
+        const st = await getStorage(["waSentProductIds"]);
+        const sentIds = Array.isArray(st.waSentProductIds) ? st.waSentProductIds : [];
+        if (!sentIds.includes(offer.productId)) {
+          sentIds.push(offer.productId);
+          await setStorage({ waSentProductIds: sentIds });
+        }
+        await fetch(`${API}/api/products/${offer.productId}/mark-whatsapp-sent`, { method: "POST" }).catch(() => {});
+      }
       statusEl.textContent = res.withImage
-        ? "Foto + legenda com link oficial enviados no grupo!"
-        : "Oferta enviada no grupo! Cooldown anti-ban iniciado.";
+        ? "Foto + legenda com link oficial enviados! Produto marcado como publicado."
+        : "Oferta enviada no grupo! Produto marcado como publicado.";
       void updateCooldownBanner();
       void loadReadyOffers();
     } else {
@@ -244,10 +253,19 @@ document.addEventListener("DOMContentLoaded", () => {
         fetch(`${API}/api/scheduler`),
         fetch(`${API}/api/products`),
       ]);
-      const schedData = schedRes.ok ? await schedRes.json() : { upcoming: [] };
+      const schedData = schedRes.ok ? await schedRes.json() : { upcoming: [], sent: [] };
       const prodData = prodRes.ok ? await prodRes.json() : [];
       const prodList = Array.isArray(prodData) ? prodData : [];
       const prodById = new Map(prodList.map((p) => [p.id, p]));
+
+      const st = await getStorage(["waSentProductIds"]);
+      const localSentSet = new Set(Array.isArray(st.waSentProductIds) ? st.waSentProductIds : []);
+      const remoteSentSet = new Set(
+        (schedData.sent || [])
+          .filter((s) => s.channel === "whatsapp_queue" && s.product_id)
+          .map((s) => s.product_id)
+      );
+      const alreadyPublishedProductIds = new Set([...localSentSet, ...remoteSentSet]);
 
       const resolveImg = (raw) => {
         if (!raw) return "";
@@ -261,6 +279,7 @@ document.addEventListener("DOMContentLoaded", () => {
           const prod = d.product_id ? prodById.get(d.product_id) : null;
           return {
             dispatchId: d.id,
+            productId: d.product_id || null,
             imageUrl: resolveImg(d.media_url || prod?.image_url || ""),
             label: `Fila #${d.id} (${d.channel === "whatsapp_queue" ? "WhatsApp" : "Agendado"})`,
             text: String(d.payload_text || "").trim(),
@@ -268,12 +287,18 @@ document.addEventListener("DOMContentLoaded", () => {
         });
 
       const productOffers = prodList
-        .filter((p) => p.affiliate_url && p.compliance_status !== "blocked")
+        .filter(
+          (p) =>
+            p.affiliate_url &&
+            p.compliance_status !== "blocked" &&
+            !alreadyPublishedProductIds.has(p.id)
+        )
         .slice(0, 8)
         .map((p) => {
           const priceStr = Number(p.price || 0).toFixed(2).replace(".", ",");
           return {
             dispatchId: null,
+            productId: p.id,
             imageUrl: resolveImg(p.image_url || ""),
             label: `Produto #${p.id} • R$ ${priceStr}`,
             text: `🔥 *${p.title}*\n\n💸 *Por R$ ${priceStr}*\n\n👉 ${p.affiliate_url}\n\n_Promoção sujeita a alteração de preço e estoque._`,

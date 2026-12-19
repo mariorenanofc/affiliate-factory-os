@@ -1607,6 +1607,26 @@ def mark_scheduled_dispatch_sent(dispatch_id: int) -> Dict[str, Any]:
     return {"ok": True, "id": dispatch_id, "status": "sent"}
 
 
+@app.post("/api/products/{product_id}/mark-whatsapp-sent")
+def mark_product_whatsapp_sent(product_id: int) -> Dict[str, Any]:
+    conn = get_conn()
+    prod = conn.execute("SELECT id, title, affiliate_url, image_url FROM products WHERE id = ?", (product_id,)).fetchone()
+    if not prod:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Produto não encontrado.")
+    now = utc_now_iso()
+    conn.execute(
+        """
+        INSERT INTO scheduled_dispatches (profile_id, product_id, channel, target_group, payload_text, media_url, scheduled_for, status, created_at)
+        VALUES (1, ?, 'whatsapp_queue', 'whatsapp_web', ?, ?, ?, 'sent', ?)
+        """,
+        (product_id, str(prod["title"] or ""), str(prod["image_url"] or ""), now, now),
+    )
+    conn.commit()
+    conn.close()
+    return {"ok": True, "product_id": product_id, "status": "sent"}
+
+
 @app.delete("/api/scheduler/{dispatch_id}")
 def delete_scheduled_dispatch(dispatch_id: int) -> Dict[str, Any]:
     conn = get_conn()
