@@ -690,10 +690,18 @@ async def inspect_product_url(
             base_amz = (resolved_url or clean_url).split("?")[0]
             affiliate_url = f"{base_amz}?tag={amazon_tag.strip()}"
     elif platform == "mercadolivre" and meli_tag:
-        is_ml_short = any(d in clean_url.lower() for d in ("meli.la", "/sec/"))
-        if not is_ml_short and "matt_word=" not in clean_url:
-            sep = "&" if "?" in clean_url else "?"
-            affiliate_url = f"{clean_url}{sep}matt_word={meli_tag.strip()}"
+        clean_tag = meli_tag.strip()
+        if "/social/" in clean_tag:
+            clean_tag = clean_tag.rstrip("/").split("/social/")[-1]
+        already_aff = any(
+            k in clean_url.lower()
+            for k in ("meli.la", "/sec/", "sid=affiliates", "polycard_client=affiliates", "matt_word=")
+        )
+        if clean_tag and not already_aff:
+            p_ml = urlparse(clean_url)
+            q_ml = parse_qs(p_ml.query)
+            q_ml["matt_word"] = [clean_tag]
+            affiliate_url = urlunparse(p_ml._replace(query=urlencode(q_ml, doseq=True)))
 
     return {
         "title": title,
