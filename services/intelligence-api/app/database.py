@@ -543,6 +543,9 @@ def init_db() -> None:
         "extra_info TEXT NOT NULL DEFAULT ''",
         "public_after TEXT NOT NULL DEFAULT ''",
         "price_alert_state TEXT NOT NULL DEFAULT ''",
+        "normal_price REAL",
+        "flash_sale_ends_at TEXT NOT NULL DEFAULT ''",
+        "is_flash_sale INTEGER NOT NULL DEFAULT 0",
     ):
         try:
             cur.execute(f"ALTER TABLE products ADD COLUMN {col_def}")

@@ -8,6 +8,7 @@ class SettingsUpdateRequest(BaseModel):
     shopee_app_secret: Optional[str] = None
     meli_access_token: Optional[str] = None
     meli_affiliate_tag: Optional[str] = None
+    amazon_tag: Optional[str] = None
     youtube_api_key: Optional[str] = None
     default_voice: Optional[str] = None
     video_engine_mode: Optional[str] = None
@@ -51,6 +52,9 @@ class ProductCreateRequest(BaseModel):
     image_url: str = ""
     in_vitrine: Optional[bool] = None
     source_tag: str = "manual_input"
+    normal_price: Optional[float] = None
+    flash_sale_ends_at: str = ""
+    is_flash_sale: bool = False
 
 
 class UrlInspectRequest(BaseModel):

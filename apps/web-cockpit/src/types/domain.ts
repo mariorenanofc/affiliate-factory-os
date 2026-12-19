@@ -112,6 +112,9 @@ export interface ProductItem {
   affiliate_url: string;
   sub_id: string;
   price: number;
+  normal_price?: number | null;
+  flash_sale_ends_at?: string;
+  is_flash_sale?: number;
   commission_rate: number;
   estimated_commission: number;
   net_commission?: number;

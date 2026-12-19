@@ -157,9 +157,17 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const btnGen = document.getElementById("btnGenerate");
   const btnCopy = document.getElementById("btnCopy");
+  const chkFlashSale = document.getElementById("chkFlashSale");
+  const flashFields = document.getElementById("flashFields");
+  const normalPriceInput = document.getElementById("normalPriceInput");
+  const flashDurationSelect = document.getElementById("flashDurationSelect");
   const resultArea = document.getElementById("resultArea");
   const dispatchOut = document.getElementById("dispatchOut");
   const storyPreview = document.getElementById("storyPreview");
+
+  chkFlashSale.addEventListener("change", () => {
+    flashFields.style.display = chkFlashSale.checked ? "grid" : "none";
+  });
 
   const cooldownSelect = document.getElementById("cooldownSelect");
   const cooldownInfo = document.getElementById("cooldownInfo");
@@ -295,13 +303,22 @@ document.addEventListener("DOMContentLoaded", () => {
         )
         .slice(0, 8)
         .map((p) => {
-          const priceStr = Number(p.price || 0).toFixed(2).replace(".", ",");
+          const priceNum = Number(p.price || 0);
+          const priceStr = priceNum.toFixed(2).replace(".", ",");
+          const normNum = Number(p.normal_price || 0);
+          const isFlash = Boolean(p.is_flash_sale) && (!p.flash_sale_ends_at || p.flash_sale_ends_at > new Date().toISOString());
+          const normStr = normNum > priceNum ? normNum.toFixed(2).replace(".", ",") : "";
+          const pct = normNum > priceNum ? Math.round((1 - priceNum / normNum) * 100) : 0;
+          const header = isFlash ? "⚡ *OFERTA RELÂMPAGO!*\n\n" : "";
+          const priceLine = isFlash && normStr
+            ? `💸 De ~R$ ${normStr}~ por *R$ ${priceStr}*${pct > 0 ? ` (-${pct}%)` : ""}`
+            : `💸 *Por R$ ${priceStr}*`;
           return {
             dispatchId: null,
             productId: p.id,
             imageUrl: resolveImg(p.image_url || ""),
-            label: `Produto #${p.id} • R$ ${priceStr}`,
-            text: `🔥 *${p.title}*\n\n💸 *Por R$ ${priceStr}*\n\n👉 ${p.affiliate_url}\n\n_Promoção sujeita a alteração de preço e estoque._`,
+            label: `${isFlash ? "⚡ " : ""}Produto #${p.id} • R$ ${priceStr}`,
+            text: `${header}🔥 *${p.title}*\n\n${priceLine}\n\n👉 ${p.affiliate_url}\n\n_Promoção sujeita a alteração de preço e estoque._`,
           };
         });
 
@@ -357,6 +374,39 @@ document.addEventListener("DOMContentLoaded", () => {
     urlEl.textContent = activeUrl || "Nenhuma URL detectada.";
     if (activeUrl.includes("web.whatsapp.com")) {
       switchTab("whatsapp");
+    } else if (activeUrl.startsWith("http") && activeTabId) {
+      // Auto-detecta Oferta Relâmpago + preço riscado na página aberta
+      chrome.scripting
+        .executeScript({
+          target: { tabId: activeTabId },
+          func: () => {
+            const bodyText = (document.body?.innerText || "").toLowerCase();
+            const hasFlash =
+              bodyText.includes("oferta relâmpago") ||
+              bodyText.includes("oferta relampago") ||
+              bodyText.includes("flash sale") ||
+              bodyText.includes("termina em");
+            let strikePrice = "";
+            const strikeEls = document.querySelectorAll("del, s, [class*='original'], [class*='old']");
+            for (const el of strikeEls) {
+              const m = (el.textContent || "").match(/R\$\s*([\d.]+,\d{2})/);
+              if (m) {
+                strikePrice = m[1].replace(/\./g, "").replace(",", ".");
+                break;
+              }
+            }
+            return { hasFlash, strikePrice };
+          },
+        })
+        .then((res) => {
+          const data = res && res[0] ? res[0].result : null;
+          if (data && data.hasFlash) {
+            chkFlashSale.checked = true;
+            flashFields.style.display = "grid";
+            if (data.strikePrice) normalPriceInput.value = data.strikePrice;
+          }
+        })
+        .catch(() => {});
     }
   });
 
@@ -376,6 +426,13 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!r1.ok) throw new Error("Falha ao ler link.");
       const info = await r1.json();
 
+      const isFlash = chkFlashSale.checked;
+      const normalPriceVal = parseFloat(String(normalPriceInput.value || "").replace(",", "."));
+      const hours = Number(flashDurationSelect.value || 4);
+      const endsAtIso = isFlash
+        ? new Date(Date.now() + hours * 3600 * 1000).toISOString()
+        : "";
+
       const r2 = await fetch(`${API}/api/products`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -387,6 +444,9 @@ document.addEventListener("DOMContentLoaded", () => {
           original_url: info.original_url || activeUrl,
           affiliate_url: info.affiliate_url || activeUrl,
           price: info.price || 49.9,
+          normal_price: isFlash && Number.isFinite(normalPriceVal) && normalPriceVal > 0 ? normalPriceVal : null,
+          flash_sale_ends_at: endsAtIso,
+          is_flash_sale: isFlash,
           commission_rate: info.commission_rate || 12,
           image_url: info.image_url || "",
         }),
@@ -400,7 +460,11 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!r3.ok) throw new Error("Falha ao gerar Story.");
       const storyData = await r3.json();
 
-      dispatchOut.value = storyData.dispatch_text || "";
+      let txt = storyData.dispatch_text || "";
+      if (isFlash && txt && !txt.includes("RELÂMPAGO")) {
+        txt = `⚡ *OFERTA RELÂMPAGO!*\n${txt}`;
+      }
+      dispatchOut.value = txt;
       storyPreview.src = `${API}${storyData.story_url}`;
       resultArea.style.display = "block";
       statusEl.textContent = `Pronto! Produto (${info.platform || "loja"}) salvo e Story gerado.`;

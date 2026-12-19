@@ -194,6 +194,28 @@
 
     <!-- ABA 1: CAPTURADOR SHOPEE / ML -->
     <div id="panelCapture">
+      <div class="box" style="margin-bottom: 8px;">
+        <label style="display:flex; align-items:center; gap:6px; font-weight:700; cursor:pointer;">
+          <input type="checkbox" id="chkFlashSale" />
+          <span>⚡ Oferta Relâmpago (volta ao normal ao expirar)</span>
+        </label>
+        <div id="flashFields" style="display:none; margin-top:8px; gap:6px; grid-template-columns:1fr 1fr;">
+          <input
+            type="number"
+            step="0.01"
+            id="normalPriceInput"
+            placeholder="Preço Normal (ex: 129.90)"
+            style="width:100%; box-sizing:border-box; background:#0b1120; color:#f8fafc; border:1px solid #334155; border-radius:8px; padding:5px 7px; font-size:11px;"
+          />
+          <select id="flashDurationSelect">
+            <option value="2">Expira em 2h</option>
+            <option value="4" selected>Expira em 4h</option>
+            <option value="6">Expira em 6h</option>
+            <option value="12">Expira em 12h</option>
+            <option value="24">Expira em 24h</option>
+          </select>
+        </div>
+      </div>
       <button class="primary" id="btnGenerate" type="button">Gerar Promoção + Story 9:16</button>
       <div id="resultArea" style="display: none;">
         <textarea id="dispatchOut"></textarea>

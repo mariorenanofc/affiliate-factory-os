@@ -3229,8 +3229,22 @@ export default function AffiliateGuidedCockpit() {
                                 </td>
 
                                 <td className="py-3.5 px-3 whitespace-nowrap font-mono tabular-nums">
-                                  <div className="text-xs text-slate-600 dark:text-slate-300">
-                                    {formatarMoedaBRL(prod.price)} • {formatarNumeroPTBR(prod.commission_rate, 1)}%
+                                  <div className="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-1.5">
+                                    {Boolean(prod.is_flash_sale) && (
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-500 text-white text-[10px] font-extrabold">
+                                        ⚡ Relâmpago
+                                      </span>
+                                    )}
+                                    {Boolean(prod.is_flash_sale) &&
+                                      prod.normal_price &&
+                                      prod.normal_price > prod.price && (
+                                        <span className="line-through text-slate-400">
+                                          {formatarMoedaBRL(prod.normal_price)}
+                                        </span>
+                                      )}
+                                    <span>
+                                      {formatarMoedaBRL(prod.price)} • {formatarNumeroPTBR(prod.commission_rate, 1)}%
+                                    </span>
                                   </div>
                                   <div className="text-xs font-extrabold text-emerald-700 dark:text-emerald-400">
                                     +{formatarMoedaBRL(netValue)} líq.

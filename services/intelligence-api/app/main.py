@@ -674,9 +674,39 @@ async def consult_advisor_endpoint(req: AdvisorConsultRequest) -> Dict[str, Any]
     }
 
 
+def _restore_expired_flash_sales(conn: Any) -> int:
+    """Restaura automaticamente o preço normal quando uma oferta relâmpago expira."""
+    now = utc_now_iso()
+    rows = conn.execute(
+        "SELECT id, price, normal_price, commission_rate, flash_sale_ends_at FROM products WHERE is_flash_sale = 1"
+    ).fetchall()
+    restored = 0
+    for r in rows:
+        ends_at = str(r["flash_sale_ends_at"] or "").strip()
+        if not ends_at or ends_at > now:
+            continue
+        norm = r["normal_price"]
+        new_price = float(norm) if norm and float(norm) > 0 else float(r["price"] or 0)
+        comm_rate = float(r["commission_rate"] or 15.0)
+        new_comm = round(new_price * (comm_rate / 100.0), 2)
+        conn.execute(
+            """
+            UPDATE products
+            SET price = ?, estimated_commission = ?, is_flash_sale = 0, flash_sale_ends_at = ''
+            WHERE id = ?
+            """,
+            (new_price, new_comm, r["id"]),
+        )
+        restored += 1
+    if restored:
+        conn.commit()
+    return restored
+
+
 @app.get("/api/products")
 def list_products(niche_profile_id: Optional[int] = Query(default=None)) -> List[Dict[str, Any]]:
     conn = get_conn()
+    _restore_expired_flash_sales(conn)
     if niche_profile_id:
         rows = conn.execute(
             "SELECT * FROM products WHERE niche_profile_id = ? ORDER BY id DESC",
@@ -782,8 +812,9 @@ def create_product(req: ProductCreateRequest) -> Dict[str, Any]:
             niche_profile_id, title, platform, category, original_url, affiliate_url, sub_id,
             price, commission_rate, estimated_commission, sales_count, affiliate_competition,
             has_ranking_video, blue_ocean_score, image_url, cutout_path, in_vitrine,
-            visual_style, compliance_status, compliance_notes_json, source_tag, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            visual_style, compliance_status, compliance_notes_json, source_tag,
+            normal_price, flash_sale_ends_at, is_flash_sale, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             req.niche_profile_id or 1,
@@ -807,6 +838,9 @@ def create_product(req: ProductCreateRequest) -> Dict[str, Any]:
             comp["status"],
             json.dumps(comp["notes"], ensure_ascii=False),
             sanitizar_texto_livre(req.source_tag, 40),
+            req.normal_price,
+            sanitizar_texto_livre(req.flash_sale_ends_at, 40),
+            1 if req.is_flash_sale else 0,
             now,
         ),
     )
@@ -1547,6 +1581,7 @@ def resolve_public_rotator(slug: str) -> Dict[str, Any]:
 @app.get("/api/scheduler")
 def list_scheduled_dispatches(profile_id: int = Query(default=1)) -> Dict[str, Any]:
     conn = get_conn()
+    _restore_expired_flash_sales(conn)
     rows = conn.execute(
         "SELECT * FROM scheduled_dispatches WHERE profile_id = ? ORDER BY scheduled_for ASC, id DESC LIMIT 100",
         (profile_id,),
