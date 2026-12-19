@@ -597,6 +597,22 @@ def init_db() -> None:
         if is_postgres():
             conn.rollback()
 
+    # Safe migrations for scheduled_dispatches (lock atômico, retries e auditoria)
+    for col_def in (
+        "locked_by TEXT NOT NULL DEFAULT ''",
+        "locked_until TEXT NOT NULL DEFAULT ''",
+        "retry_count INTEGER NOT NULL DEFAULT 0",
+        "last_attempt_at TEXT NOT NULL DEFAULT ''",
+        "audit_log_json TEXT NOT NULL DEFAULT '[]'",
+    ):
+        try:
+            cur.execute(f"ALTER TABLE scheduled_dispatches ADD COLUMN {col_def}")
+            if is_postgres():
+                conn.commit()
+        except Exception:
+            if is_postgres():
+                conn.rollback()
+
     cur.execute("SELECT COUNT(*) as cnt FROM copilot_threads")
     if cur.fetchone()["cnt"] == 0:
         now_seed = utc_now_iso()

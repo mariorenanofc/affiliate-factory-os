@@ -1,0 +1,249 @@
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    from zoneinfo import ZoneInfo
+
+    SP_TZ = ZoneInfo("America/Sao_Paulo")
+except Exception:
+    SP_TZ = timezone(timedelta(hours=-3))
+
+DEFAULT_WHATSAPP_GROUP_NAME = "Achadinhos & Ofertas VIP"
+ANTIBAN_MIN_INTERVAL_MINUTES = 45
+LOCK_TTL_SECONDS = 90
+MAX_RETRIES = 3
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def now_sp() -> datetime:
+    return now_utc().astimezone(SP_TZ)
+
+
+def parse_iso_utc(raw: str) -> datetime:
+    """Converte qualquer timestamp ISO 8601 (com -03:00, Z ou naive) para UTC aware."""
+    txt = (raw or "").strip()
+    if not txt:
+        return now_utc()
+    try:
+        if txt.endswith("Z"):
+            txt = txt[:-1] + "+00:00"
+        dt = datetime.fromisoformat(txt)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=SP_TZ)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return now_utc()
+
+
+def format_sp_iso(dt_utc: datetime) -> str:
+    return dt_utc.astimezone(SP_TZ).replace(microsecond=0).isoformat()
+
+
+def format_utc_iso(dt_utc: datetime) -> str:
+    return dt_utc.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def is_within_whatsapp_window(dt_utc: Optional[datetime] = None) -> bool:
+    dt = (dt_utc or now_utc()).astimezone(SP_TZ)
+    return 8 <= dt.hour < 22
+
+
+def _append_audit_entry(
+    raw_log: Any,
+    from_status: str,
+    to_status: str,
+    origin: str = "system",
+    reason: str = "",
+) -> str:
+    if isinstance(raw_log, list):
+        entries = list(raw_log)
+    else:
+        try:
+            entries = json.loads(str(raw_log or "[]"))
+            if not isinstance(entries, list):
+                entries = []
+        except Exception:
+            entries = []
+    utc_dt = now_utc()
+    entries.append(
+        {
+            "from": from_status,
+            "to": to_status,
+            "origin": origin,
+            "reason": reason[:250],
+            "at_utc": format_utc_iso(utc_dt),
+            "at_sp": format_sp_iso(utc_dt),
+        }
+    )
+    return json.dumps(entries[-30:], ensure_ascii=False)
+
+
+def resolve_dispatch_assets(
+    conn: Any,
+    *,
+    product_id: Optional[int] = None,
+    payload_text: str = "",
+    media_url: str = "",
+    target_group: str = "",
+    channel: str = "telegram",
+) -> Tuple[Optional[int], str, str]:
+    """
+    Resolve product_id, media_url e target_group automaticamente a partir do banco
+    (products, creative_jobs, catalog_offers, group_rotator_targets) para que itens
+    criados via MCP nunca cheguem sem foto ou sem grupo de destino.
+    """
+    resolved_pid = product_id
+    resolved_media = (media_url or "").strip()
+    resolved_group = (target_group or "").strip()
+
+    if channel == "whatsapp_queue" and not resolved_group:
+        try:
+            rot_row = conn.execute(
+                "SELECT name FROM group_rotator_targets ORDER BY id ASC LIMIT 1"
+            ).fetchone()
+            if rot_row and rot_row["name"]:
+                resolved_group = DEFAULT_WHATSAPP_GROUP_NAME
+            else:
+                resolved_group = DEFAULT_WHATSAPP_GROUP_NAME
+        except Exception:
+            resolved_group = DEFAULT_WHATSAPP_GROUP_NAME
+
+    if resolved_pid and not resolved_media:
+        row = conn.execute(
+            "SELECT image_url FROM products WHERE id = ?", (resolved_pid,)
+        ).fetchone()
+        if row and row["image_url"]:
+            resolved_media = str(row["image_url"]).strip()
+
+    if not resolved_media and payload_text:
+        urls = re.findall(r"https?://[^\s]+", payload_text)
+        for u in urls:
+            clean_u = u.rstrip(".,);!")
+            p_row = conn.execute(
+                "SELECT id, image_url FROM products WHERE affiliate_url = ? OR original_url = ? LIMIT 1",
+                (clean_u, clean_u),
+            ).fetchone()
+            if p_row:
+                if not resolved_pid:
+                    resolved_pid = int(p_row["id"])
+                if p_row["image_url"]:
+                    resolved_media = str(p_row["image_url"]).strip()
+                    break
+            c_row = conn.execute(
+                "SELECT image_url FROM catalog_offers WHERE product_url = ? LIMIT 1",
+                (clean_u,),
+            ).fetchone()
+            if c_row and c_row["image_url"]:
+                resolved_media = str(c_row["image_url"]).strip()
+                break
+
+    if not resolved_media and payload_text:
+        # Tenta casar pelo primeiro trecho significativo do título na mensagem
+        first_line = payload_text.splitlines()[0] if payload_text.splitlines() else payload_text
+        clean_title = re.sub(r"[^\w\s]", " ", first_line).strip()
+        words = [w for w in clean_title.split() if len(w) >= 4][:3]
+        if words:
+            like_pat = f"%{'%'.join(words)}%"
+            p_row = conn.execute(
+                "SELECT id, image_url FROM products WHERE title LIKE ? AND image_url != '' LIMIT 1",
+                (like_pat,),
+            ).fetchone()
+            if p_row:
+                if not resolved_pid:
+                    resolved_pid = int(p_row["id"])
+                resolved_media = str(p_row["image_url"]).strip()
+            else:
+                c_row = conn.execute(
+                    "SELECT image_url FROM catalog_offers WHERE title LIKE ? AND image_url != '' LIMIT 1",
+                    (like_pat,),
+                ).fetchone()
+                if c_row:
+                    resolved_media = str(c_row["image_url"]).strip()
+
+    return resolved_pid, resolved_media, resolved_group
+
+
+def release_expired_locks(conn: Any) -> int:
+    """Libera itens presos em 'sending' cujo lock expirou (ex: aba fechada)."""
+    now_iso = format_utc_iso(now_utc())
+    rows = conn.execute(
+        "SELECT id, locked_until, retry_count, audit_log_json FROM scheduled_dispatches WHERE status = 'sending'"
+    ).fetchall()
+    released = 0
+    for r in rows:
+        lu = str(r["locked_until"] or "").strip()
+        if lu and parse_iso_utc(lu) > now_utc():
+            continue
+        retries = int(r["retry_count"] or 0)
+        next_status = "failed" if retries >= MAX_RETRIES else "pending"
+        err = "Envio interrompido (lock expirado ou aba fechada)."
+        new_log = _append_audit_entry(
+            str(r["audit_log_json"] or "[]"),
+            "sending",
+            next_status,
+            origin="lock_reaper",
+            reason=err,
+        )
+        conn.execute(
+            """
+            UPDATE scheduled_dispatches
+            SET status = ?, locked_by = '', locked_until = '', error_message = ?, audit_log_json = ?
+            WHERE id = ?
+            """,
+            (next_status, err, new_log, r["id"]),
+        )
+        released += 1
+    if released:
+        conn.commit()
+    return released
+
+
+def get_whatsapp_antiban_status(
+    conn: Any, min_interval_min: int = ANTIBAN_MIN_INTERVAL_MINUTES
+) -> Dict[str, Any]:
+    utc_now = now_utc()
+    in_window = is_within_whatsapp_window(utc_now)
+    row = conn.execute(
+        """
+        SELECT sent_at FROM scheduled_dispatches
+        WHERE channel = 'whatsapp_queue' AND status = 'sent' AND sent_at != ''
+        ORDER BY sent_at DESC LIMIT 1
+        """
+    ).fetchone()
+    last_sent_iso = str(row["sent_at"] or "") if row else ""
+    wait_seconds = 0
+    next_allowed_utc = utc_now
+    if last_sent_iso:
+        last_dt = parse_iso_utc(last_sent_iso)
+        next_allowed_utc = last_dt + timedelta(minutes=min_interval_min)
+        if next_allowed_utc > utc_now:
+            wait_seconds = int((next_allowed_utc - utc_now).total_seconds())
+
+    cooldown_ok = wait_seconds == 0
+    return {
+        "in_window": in_window,
+        "cooldown_ok": cooldown_ok,
+        "can_send_now": in_window and cooldown_ok,
+        "min_interval_minutes": min_interval_min,
+        "wait_seconds": wait_seconds,
+        "wait_minutes": (wait_seconds + 59) // 60 if wait_seconds > 0 else 0,
+        "last_sent_at": last_sent_iso,
+        "next_allowed_sp": format_sp_iso(next_allowed_utc),
+        "now_sp": format_sp_iso(utc_now),
+    }
+
+
+def enrich_dispatch_item(item: Dict[str, Any]) -> Dict[str, Any]:
+    sched_utc = parse_iso_utc(str(item.get("scheduled_for") or ""))
+    utc_now = now_utc()
+    item["scheduled_for_utc"] = format_utc_iso(sched_utc)
+    item["scheduled_for_sp"] = format_sp_iso(sched_utc)
+    item["is_due"] = sched_utc <= utc_now
+    return item

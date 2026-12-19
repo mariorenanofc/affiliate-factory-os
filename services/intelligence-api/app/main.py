@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -1607,50 +1607,111 @@ def resolve_public_rotator(slug: str) -> Dict[str, Any]:
 
 
 @app.get("/api/scheduler")
-def list_scheduled_dispatches(profile_id: int = Query(default=1)) -> Dict[str, Any]:
+def list_scheduled_dispatches(
+    profile_id: int = Query(default=1),
+    due_only: bool = Query(default=False),
+) -> Dict[str, Any]:
+    from app.services.scheduler_service import (
+        enrich_dispatch_item,
+        get_whatsapp_antiban_status,
+        release_expired_locks,
+    )
+
     conn = get_conn()
     _restore_expired_flash_sales(conn)
+    release_expired_locks(conn)
     rows = conn.execute(
-        "SELECT * FROM scheduled_dispatches WHERE profile_id = ? ORDER BY scheduled_for ASC, id DESC LIMIT 100",
+        "SELECT * FROM scheduled_dispatches WHERE profile_id = ? ORDER BY id DESC LIMIT 150",
         (profile_id,),
     ).fetchall()
+    antiban = get_whatsapp_antiban_status(conn)
     conn.close()
-    all_items = [row_to_dict(r) for r in rows]
-    upcoming = [i for i in all_items if i and i.get("status") == "pending"]
-    sent_history = [i for i in all_items if i and i.get("status") != "pending"]
-    return {"upcoming": upcoming, "sent": sent_history}
+
+    all_items = [enrich_dispatch_item(row_to_dict(r)) for r in rows if r is not None]
+    upcoming = [
+        i for i in all_items if i.get("status") in ("pending", "sending", "failed")
+    ]
+    upcoming.sort(key=lambda x: (str(x.get("scheduled_for_utc") or ""), int(x.get("id") or 0)))
+    if due_only:
+        upcoming = [
+            i for i in upcoming if i.get("status") == "pending" and i.get("is_due")
+        ]
+
+    sent_history = [i for i in all_items if i.get("status") == "sent"]
+    sent_history.sort(
+        key=lambda x: (str(x.get("sent_at") or x.get("created_at") or ""), int(x.get("id") or 0)),
+        reverse=True,
+    )
+    return {"upcoming": upcoming, "sent": sent_history, "antiban": antiban}
 
 
 @app.post("/api/scheduler")
 def create_scheduled_dispatch(payload: Dict[str, Any]) -> Dict[str, Any]:
+    from app.services.scheduler_service import (
+        _append_audit_entry,
+        enrich_dispatch_item,
+        format_utc_iso,
+        parse_iso_utc,
+        resolve_dispatch_assets,
+    )
+
     profile_id = int(payload.get("profile_id") or 1)
-    product_id = payload.get("product_id")
+    product_id = int(payload["product_id"]) if payload.get("product_id") else None
     channel = "whatsapp_queue" if payload.get("channel") == "whatsapp_queue" else "telegram"
     target_group = sanitizar_texto_livre(str(payload.get("target_group") or ""), 120)
     store_key = sanitizar_texto_livre(str(payload.get("store_key") or "shopee"), 40)
+    origin = sanitizar_texto_livre(str(payload.get("origin") or "manual"), 40) or "manual"
     payload_text = str(payload.get("payload_text") or "").strip()[:2000]
     media_url_val = url_segura(str(payload.get("media_url") or ""))
-    scheduled_for = str(payload.get("scheduled_for") or utc_now_iso()).strip()
+    raw_sched = str(payload.get("scheduled_for") or utc_now_iso()).strip()
+    scheduled_for_utc = format_utc_iso(parse_iso_utc(raw_sched))
     if not payload_text:
         raise HTTPException(status_code=400, detail="Informe o texto da mensagem para agendar.")
     now = utc_now_iso()
 
     conn = get_conn()
+    resolved_pid, resolved_media, resolved_group = resolve_dispatch_assets(
+        conn,
+        product_id=product_id,
+        payload_text=payload_text,
+        media_url=media_url_val,
+        target_group=target_group,
+        channel=channel,
+    )
+    audit_json = _append_audit_entry(
+        "[]",
+        "new",
+        "pending",
+        origin=origin,
+        reason=f"Agendado para {scheduled_for_utc} (grupo: {resolved_group or '-'})",
+    )
     cur = conn.cursor()
     cur.execute(
         """
         INSERT INTO scheduled_dispatches (
             profile_id, product_id, channel, target_group, origin, store_key,
-            payload_text, media_url, scheduled_for, status, created_at
-        ) VALUES (?, ?, ?, ?, 'manual', ?, ?, ?, ?, 'pending', ?)
+            payload_text, media_url, scheduled_for, status, audit_log_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
         """,
-        (profile_id, product_id, channel, target_group, store_key, payload_text, media_url_val, scheduled_for, now),
+        (
+            profile_id,
+            resolved_pid,
+            channel,
+            resolved_group,
+            origin,
+            store_key,
+            payload_text,
+            resolved_media,
+            scheduled_for_utc,
+            audit_json,
+            now,
+        ),
     )
     did = cur.lastrowid
     conn.commit()
     row = conn.execute("SELECT * FROM scheduled_dispatches WHERE id = ?", (did,)).fetchone()
     conn.close()
-    return {"ok": True, "item": row_to_dict(row)}
+    return {"ok": True, "item": enrich_dispatch_item(row_to_dict(row))}
 
 
 @app.post("/api/scheduler/{dispatch_id}/send-now")
@@ -1660,16 +1721,233 @@ async def send_scheduled_dispatch_now(dispatch_id: int) -> Dict[str, Any]:
     return await execute_dispatch_item(dispatch_id)
 
 
-@app.post("/api/scheduler/{dispatch_id}/mark-sent")
-def mark_scheduled_dispatch_sent(dispatch_id: int) -> Dict[str, Any]:
+def _normalize_group_match(name: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9\s]", " ", (name or "").lower())
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+@app.post("/api/scheduler/{dispatch_id}/claim")
+def claim_scheduled_dispatch(
+    dispatch_id: int,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+) -> Dict[str, Any]:
+    from datetime import timedelta
+
+    from app.services.scheduler_service import (
+        LOCK_TTL_SECONDS,
+        _append_audit_entry,
+        enrich_dispatch_item,
+        format_sp_iso,
+        format_utc_iso,
+        get_whatsapp_antiban_status,
+        now_utc,
+        parse_iso_utc,
+        release_expired_locks,
+    )
+
+    body = payload or {}
+    instance_id = sanitizar_texto_livre(str(body.get("instance_id") or "chrome-ext"), 80) or "chrome-ext"
+    open_group_title = sanitizar_texto_livre(str(body.get("open_group_title") or ""), 150)
+    force_early = bool(body.get("force_early", False))
+    allow_no_image = bool(body.get("allow_no_image", False))
+
     conn = get_conn()
+    release_expired_locks(conn)
+    row = conn.execute("SELECT * FROM scheduled_dispatches WHERE id = ?", (dispatch_id,)).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Item agendado não encontrado.")
+
+    item = row_to_dict(row)
+    current_status = str(item.get("status") or "pending")
+    if current_status == "sent":
+        conn.close()
+        raise HTTPException(status_code=409, detail="Este item já foi enviado anteriormente.")
+
+    utc_now = now_utc()
+    if item.get("channel") == "whatsapp_queue":
+        sched_dt = parse_iso_utc(str(item.get("scheduled_for") or ""))
+        if sched_dt > utc_now and not force_early:
+            conn.close()
+            raise HTTPException(
+                status_code=409,
+                detail=f"Item agendado para {format_sp_iso(sched_dt)}. Aguarde o horário ou confirme antecipação.",
+            )
+
+        antiban = get_whatsapp_antiban_status(conn)
+        if not antiban["in_window"]:
+            conn.close()
+            raise HTTPException(
+                status_code=429,
+                detail="Fora da janela segura de envio no WhatsApp (08:00–22:00 America/Sao_Paulo).",
+            )
+        if not antiban["cooldown_ok"]:
+            conn.close()
+            raise HTTPException(
+                status_code=429,
+                detail=f"Proteção Anti-Ban: aguarde {antiban['wait_minutes']} min ({antiban['wait_seconds']}s) antes do próximo envio. Próximo horário livre: {antiban['next_allowed_sp']}.",
+            )
+
+        if not str(item.get("media_url") or "").strip() and not allow_no_image:
+            conn.close()
+            raise HTTPException(
+                status_code=422,
+                detail="Item sem imagem (media_url). Envio bloqueado para evitar post sem foto; use 'Enviar sem imagem' se desejar.",
+            )
+
+        expected_group = str(item.get("target_group") or "").strip()
+        if open_group_title and expected_group:
+            norm_open = _normalize_group_match(open_group_title)
+            norm_exp = _normalize_group_match(expected_group)
+            if norm_exp and norm_open and (norm_exp not in norm_open and norm_open not in norm_exp):
+                conn.close()
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Conversa aberta ('{open_group_title}') não corresponde ao grupo configurado ('{expected_group}'). Envio abortado.",
+                )
+
+    lock_until = format_utc_iso(utc_now + timedelta(seconds=LOCK_TTL_SECONDS))
+    now_iso = format_utc_iso(utc_now)
+    new_audit = _append_audit_entry(
+        item.get("audit_log_json"),
+        current_status,
+        "sending",
+        origin=instance_id,
+        reason=f"Claim atômico por {instance_id}" + (" (antecipado)" if force_early else ""),
+    )
+
+    cur = conn.cursor()
+    cur.execute(
+        """
+        UPDATE scheduled_dispatches
+        SET status = 'sending',
+            locked_by = ?,
+            locked_until = ?,
+            last_attempt_at = ?,
+            error_message = '',
+            audit_log_json = ?
+        WHERE id = ?
+          AND (status IN ('pending', 'failed') OR (status = 'sending' AND (locked_until = '' OR locked_until <= ?)))
+        """,
+        (instance_id, lock_until, now_iso, new_audit, dispatch_id, now_iso),
+    )
+    if cur.rowcount != 1:
+        conn.rollback()
+        conn.close()
+        raise HTTPException(
+            status_code=409,
+            detail="Item já está sendo processado por outra instância da extensão.",
+        )
+
+    conn.commit()
+    updated = conn.execute("SELECT * FROM scheduled_dispatches WHERE id = ?", (dispatch_id,)).fetchone()
+    conn.close()
+    return {"ok": True, "item": enrich_dispatch_item(row_to_dict(updated))}
+
+
+@app.post("/api/scheduler/{dispatch_id}/mark-sent")
+def mark_scheduled_dispatch_sent(
+    dispatch_id: int,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+) -> Dict[str, Any]:
+    from app.services.scheduler_service import (
+        _append_audit_entry,
+        enrich_dispatch_item,
+        format_utc_iso,
+        now_utc,
+    )
+
+    body = payload or {}
+    instance_id = sanitizar_texto_livre(str(body.get("instance_id") or "chrome-ext"), 80) or "chrome-ext"
+    confirmed_dom = bool(body.get("confirmed_dom", True))
+
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM scheduled_dispatches WHERE id = ?", (dispatch_id,)).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Item agendado não encontrado.")
+
+    item = row_to_dict(row)
+    now_iso = format_utc_iso(now_utc())
+    new_audit = _append_audit_entry(
+        item.get("audit_log_json"),
+        str(item.get("status") or "sending"),
+        "sent",
+        origin=instance_id,
+        reason="Entrega confirmada no DOM do WhatsApp Web" if confirmed_dom else "Marcado como enviado manualmente",
+    )
     conn.execute(
-        "UPDATE scheduled_dispatches SET status = 'sent' WHERE id = ?",
-        (dispatch_id,),
+        """
+        UPDATE scheduled_dispatches
+        SET status = 'sent',
+            sent_at = ?,
+            locked_by = '',
+            locked_until = '',
+            error_message = '',
+            audit_log_json = ?
+        WHERE id = ?
+        """,
+        (now_iso, new_audit, dispatch_id),
     )
     conn.commit()
+    updated = conn.execute("SELECT * FROM scheduled_dispatches WHERE id = ?", (dispatch_id,)).fetchone()
     conn.close()
-    return {"ok": True, "id": dispatch_id, "status": "sent"}
+    return {"ok": True, "id": dispatch_id, "status": "sent", "item": enrich_dispatch_item(row_to_dict(updated))}
+
+
+@app.post("/api/scheduler/{dispatch_id}/fail")
+def fail_scheduled_dispatch(
+    dispatch_id: int,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+) -> Dict[str, Any]:
+    from app.services.scheduler_service import (
+        MAX_RETRIES,
+        _append_audit_entry,
+        enrich_dispatch_item,
+        format_utc_iso,
+        now_utc,
+    )
+
+    body = payload or {}
+    instance_id = sanitizar_texto_livre(str(body.get("instance_id") or "chrome-ext"), 80) or "chrome-ext"
+    err_msg = sanitizar_texto_livre(str(body.get("error_message") or "Falha no envio."), 300)
+    permanent = bool(body.get("permanent", False))
+
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM scheduled_dispatches WHERE id = ?", (dispatch_id,)).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Item agendado não encontrado.")
+
+    item = row_to_dict(row)
+    retries = int(item.get("retry_count") or 0) + 1
+    next_status = "failed" if (permanent or retries >= MAX_RETRIES) else "pending"
+    now_iso = format_utc_iso(now_utc())
+    new_audit = _append_audit_entry(
+        item.get("audit_log_json"),
+        str(item.get("status") or "sending"),
+        next_status,
+        origin=instance_id,
+        reason=f"Tentativa {retries}/{MAX_RETRIES}: {err_msg}",
+    )
+    conn.execute(
+        """
+        UPDATE scheduled_dispatches
+        SET status = ?,
+            retry_count = ?,
+            last_attempt_at = ?,
+            locked_by = '',
+            locked_until = '',
+            error_message = ?,
+            audit_log_json = ?
+        WHERE id = ?
+        """,
+        (next_status, retries, now_iso, err_msg, new_audit, dispatch_id),
+    )
+    conn.commit()
+    updated = conn.execute("SELECT * FROM scheduled_dispatches WHERE id = ?", (dispatch_id,)).fetchone()
+    conn.close()
+    return {"ok": True, "id": dispatch_id, "status": next_status, "item": enrich_dispatch_item(row_to_dict(updated))}
 
 
 @app.post("/api/products/{product_id}/mark-whatsapp-sent")

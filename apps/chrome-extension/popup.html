@@ -139,6 +139,47 @@
         border-radius: 10px;
         padding: 9px;
       }
+      .queue-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 6px;
+      }
+      .queue-thumb {
+        width: 38px;
+        height: 38px;
+        border-radius: 6px;
+        object-fit: cover;
+        background: #0b1120;
+        border: 1px solid #334155;
+        flex-shrink: 0;
+      }
+      .queue-meta {
+        flex: 1;
+        min-width: 0;
+        font-size: 10px;
+        color: #94a3b8;
+      }
+      .q-badge {
+        display: inline-block;
+        padding: 1px 6px;
+        border-radius: 999px;
+        font-size: 9px;
+        font-weight: 700;
+        text-transform: uppercase;
+      }
+      .q-pending { background: #1e293b; color: #38bdf8; }
+      .q-sending { background: #7c2d12; color: #fdba74; }
+      .q-failed { background: #7f1d1d; color: #fca5a5; }
+      .q-err {
+        background: #450a0a;
+        border: 1px solid #991b1b;
+        color: #fecaca;
+        border-radius: 6px;
+        padding: 5px 7px;
+        font-size: 10px;
+        margin-bottom: 6px;
+      }
       .queue-item p {
         margin: 0 0 6px;
         font-size: 11px;
@@ -230,6 +271,15 @@
         <div><strong>Proteção Anti-Ban Ativa</strong> (08h–22h)</div>
         <div id="cooldownInfo" style="color: #94a3b8; margin-top: 3px;">
           Pronto para envio seguro.
+        </div>
+        <div class="guard-row">
+          <span>Grupo alvo:</span>
+          <input
+            type="text"
+            id="targetGroupInput"
+            value="Achadinhos & Ofertas VIP"
+            style="flex:1; min-width:0; background:#0b1120; color:#f8fafc; border:1px solid #334155; border-radius:8px; padding:4px 6px; font-size:11px;"
+          />
         </div>
         <div class="guard-row">
           <span>Intervalo mínimo:</span>

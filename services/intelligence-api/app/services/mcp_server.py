@@ -133,19 +133,58 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
             }
 
         if tool_name == "schedule_dispatch":
+            from app.services.scheduler_service import (
+                _append_audit_entry,
+                format_utc_iso,
+                parse_iso_utc,
+                resolve_dispatch_assets,
+            )
+
             text = str(args.get("payload_text") or "").strip()
             channel = "whatsapp_queue" if args.get("channel") == "whatsapp_queue" else "telegram"
-            sched = str(args.get("scheduled_for") or utc_now_iso())
+            raw_sched = str(args.get("scheduled_for") or utc_now_iso())
+            sched_utc = format_utc_iso(parse_iso_utc(raw_sched))
             now = utc_now_iso()
+            req_pid = int(args["product_id"]) if args.get("product_id") else None
+            req_media = str(args.get("media_url") or "").strip()
+            req_group = str(args.get("target_group") or "").strip()
+            store_key = str(args.get("store_key") or "shopee").strip() or "shopee"
+
             conn = get_conn()
+            resolved_pid, resolved_media, resolved_group = resolve_dispatch_assets(
+                conn,
+                product_id=req_pid,
+                payload_text=text,
+                media_url=req_media,
+                target_group=req_group,
+                channel=channel,
+            )
+            audit_json = _append_audit_entry(
+                "[]",
+                "new",
+                "pending",
+                origin="mcp",
+                reason=f"Agendado para {sched_utc} (grupo: {resolved_group or '-'})",
+            )
             cur = conn.cursor()
             cur.execute(
                 """
                 INSERT INTO scheduled_dispatches (
-                    profile_id, channel, origin, store_key, payload_text, scheduled_for, status, created_at
-                ) VALUES (1, ?, 'mcp', 'shopee', ?, ?, 'pending', ?)
+                    profile_id, product_id, channel, target_group, origin, store_key,
+                    payload_text, media_url, scheduled_for, status, audit_log_json, created_at
+                ) VALUES (1, ?, ?, ?, 'mcp', ?, ?, ?, ?, 'pending', ?, ?)
                 """,
-                (channel, text, sched, now),
+                (
+                    resolved_pid,
+                    channel,
+                    resolved_group,
+                    store_key,
+                    text,
+                    resolved_media,
+                    sched_utc,
+                    audit_json,
+                    now,
+                ),
             )
             did = cur.lastrowid
             conn.commit()
