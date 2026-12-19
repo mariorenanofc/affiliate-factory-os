@@ -563,11 +563,12 @@ export function HotOffersDiscovery({
                   onClick={() => enterCatalog({ seller: st.slug })}
                   className="hover-lift bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800/80 hover:border-commerce-orange rounded-2xl p-2.5 flex flex-col items-center gap-1.5 text-center transition"
                 >
-                  <div
-                    className="w-10 h-10 rounded-full flex items-center justify-center text-white text-xs font-black shadow-xs"
-                    style={{ backgroundColor: st.color }}
-                  >
-                    {st.short}
+                  <div className="w-10 h-10 rounded-full bg-white border border-slate-200 dark:border-slate-700 flex items-center justify-center overflow-hidden shadow-xs p-1.5">
+                    <img
+                      src={`/logos/${st.slug}.png`}
+                      alt={st.name}
+                      className="w-full h-full object-contain"
+                    />
                   </div>
                   <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200 line-clamp-1">
                     {st.name}
@@ -738,12 +739,14 @@ export function HotOffersDiscovery({
                         )}
 
                         <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-slate-900/85 text-white text-[10px] font-bold inline-flex items-center gap-1">
-                          <span
-                            className="w-3.5 h-3.5 rounded-full inline-flex items-center justify-center text-[8px] font-black"
-                            style={{ backgroundColor: stMeta.color }}
-                          >
-                            {stMeta.short}
-                          </span>
+                          <img
+                            src={`/logos/${item.seller}.png`}
+                            alt={stMeta.name}
+                            onError={(e) => {
+                              e.currentTarget.style.display = "none";
+                            }}
+                            className="w-3.5 h-3.5 rounded-full bg-white object-contain p-0.5"
+                          />
                           {stMeta.name}
                         </span>
 

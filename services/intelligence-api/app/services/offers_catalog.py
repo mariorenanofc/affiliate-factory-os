@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -69,14 +70,19 @@ def _infer_category_slug(title: str, fallback: str = "home") -> str:
     return fallback
 
 
-async def _fetch_mercadolivre_public(query: str, limit: int = 16, meli_tag: str = "") -> List[Dict[str, Any]]:
+async def _fetch_mercadolivre_public(
+    query: str, limit: int = 16, meli_tag: str = "", meli_token: str = ""
+) -> List[Dict[str, Any]]:
     q = (query or "achadinhos casa").strip()
+    headers: Dict[str, str] = {"User-Agent": "AffiliateFactoryOS/1.0"}
+    if meli_token:
+        headers["Authorization"] = f"Bearer {meli_token}"
     try:
         async with httpx.AsyncClient(timeout=8.0) as client:
             res = await client.get(
                 "https://api.mercadolibre.com/sites/MLB/search",
                 params={"q": q, "limit": limit},
-                headers={"User-Agent": "AffiliateFactoryOS/1.0"},
+                headers=headers,
             )
             if res.status_code != 200:
                 return []
@@ -135,42 +141,70 @@ async def build_offers_catalog(
     sort_by: str = "default",
 ) -> Dict[str, Any]:
     cfg = get_all_settings()
-    app_id = cfg.get("shopee_app_id", "")
-    app_secret = cfg.get("shopee_app_secret", "")
+    app_id = cfg.get("shopee_app_id") or os.environ.get("SHOPEE_APP_ID", "")
+    app_secret = cfg.get("shopee_app_secret") or os.environ.get("SHOPEE_APP_SECRET", "")
     meli_tag = cfg.get("meli_affiliate_tag") or cfg.get("meli_tag", "")
+    meli_token = cfg.get("meli_access_token") or os.environ.get("MELI_ACCESS_TOKEN", "")
 
     cat_query_map = {c["slug"]: c["query"] for c in CATEGORIES_META}
-    effective_query = search.strip() or cat_query_map.get(category, "") or "organizador casa cozinha"
+    effective_query = search.strip() or cat_query_map.get(category, "")
 
-    shopee_task = (
-        fetch_shopee_affiliate_offers(
-            app_id=app_id,
-            app_secret=app_secret,
-            keyword=effective_query,
-            limit=20,
+    if not seller or seller == "shopee":
+        if not effective_query:
+            shopee_queries = [
+                ("", 20),
+                ("casa organizador", 16),
+                ("beleza perfume", 16),
+                ("moda tenis", 16),
+                ("esporte academia", 16),
+                ("eletronicos fone", 16),
+            ]
+        else:
+            shopee_queries = [(effective_query, 30)]
+        shopee_batches = await asyncio.gather(
+            *[
+                fetch_shopee_affiliate_offers(
+                    app_id=app_id,
+                    app_secret=app_secret,
+                    keyword=kw,
+                    limit=lim,
+                )
+                for kw, lim in shopee_queries
+            ],
+            return_exceptions=True,
         )
-        if (app_id and app_secret and (not seller or seller == "shopee"))
-        else asyncio.sleep(0, result=[])
-    )
-    ml_task = (
-        _fetch_mercadolivre_public(effective_query, limit=20, meli_tag=meli_tag)
-        if (not seller or seller == "mercadolivre")
-        else asyncio.sleep(0, result=[])
-    )
+        shopee_raw: List[Dict[str, Any]] = []
+        for batch in shopee_batches:
+            if isinstance(batch, list):
+                shopee_raw.extend(batch)
+    else:
+        shopee_raw = []
 
-    shopee_raw, ml_items = await asyncio.gather(shopee_task, ml_task)
+    ml_items = (
+        await _fetch_mercadolivre_public(
+            effective_query or "achadinhos", limit=20, meli_tag=meli_tag, meli_token=meli_token
+        )
+        if (not seller or seller == "mercadolivre")
+        else []
+    )
 
     items: List[Dict[str, Any]] = []
+    seen_keys: set[str] = set()
 
     for idx, s in enumerate(shopee_raw or []):
         price = float(s.get("price") or 0)
-        if price <= 0:
+        title_s = str(s.get("title") or "").strip()
+        if price <= 0 or not title_s:
             continue
-        cat_slug = _infer_category_slug(str(s.get("title") or ""), category or "home")
+        dedup_k = title_s.lower()[:55]
+        if dedup_k in seen_keys:
+            continue
+        seen_keys.add(dedup_k)
+        cat_slug = _infer_category_slug(title_s, category or "home")
         items.append(
             {
-                "id": f"sp_{idx}_{abs(hash(s.get('original_url') or s.get('title'))) % 100000}",
-                "title": str(s.get("title") or ""),
+                "id": f"sp_{idx}_{abs(hash(s.get('original_url') or title_s)) % 100000}",
+                "title": title_s,
                 "image": str(s.get("image_url") or ""),
                 "price": _fmt_brl(price),
                 "priceValue": price,
@@ -179,14 +213,18 @@ async def build_offers_catalog(
                 "category": cat_slug,
                 "seller": "shopee",
                 "link": str(s.get("affiliate_url") or s.get("original_url") or ""),
-                "isTrending": idx < 5 or float(s.get("sales_count") or 0) >= 100,
+                "isTrending": idx < 8 or float(s.get("sales_count") or 0) >= 100,
                 "commissionRate": float(s.get("commission_rate") or 12.0),
             }
         )
 
-    items.extend(ml_items)
+    for ml in ml_items:
+        dedup_k = ml["title"].lower()[:55]
+        if dedup_k not in seen_keys:
+            seen_keys.add(dedup_k)
+            items.append(ml)
 
-    # Inclui produtos salvos no CRM (Amazon, TikTok, AliExpress, Shopee, ML) para enriquecer multi-loja
+    # Inclui produtos salvos no CRM de outras lojas sem duplicar os da busca ao vivo
     conn = get_conn()
     db_rows = conn.execute(
         "SELECT * FROM products WHERE compliance_status != 'blocked' ORDER BY id DESC LIMIT 40"
@@ -196,6 +234,11 @@ async def build_offers_catalog(
         d = row_to_dict(r)
         if not d:
             continue
+        title_d = str(d.get("title") or "").strip()
+        dedup_k = title_d.lower()[:55]
+        if dedup_k in seen_keys:
+            continue
+        seen_keys.add(dedup_k)
         price = float(d.get("price") or 0)
         norm = float(d.get("normal_price") or 0)
         disc = int(round((1 - price / norm) * 100)) if norm > price > 0 else 0
@@ -203,13 +246,13 @@ async def build_offers_catalog(
             {
                 "id": f"crm_{d['id']}",
                 "productId": d["id"],
-                "title": str(d.get("title") or ""),
+                "title": title_d,
                 "image": str(d.get("image_url") or ""),
                 "price": _fmt_brl(price),
                 "priceValue": price,
                 "priceFrom": _fmt_brl(norm) if norm > price else None,
                 "discountPct": disc,
-                "category": _infer_category_slug(str(d.get("title") or ""), "home"),
+                "category": _infer_category_slug(title_d, "home"),
                 "seller": str(d.get("platform") or "shopee").lower(),
                 "link": str(d.get("affiliate_url") or d.get("original_url") or ""),
                 "isTrending": bool(d.get("is_flash_sale")) or int(d.get("blue_ocean_score") or 0) >= 75,
