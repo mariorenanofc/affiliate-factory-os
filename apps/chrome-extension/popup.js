@@ -427,12 +427,19 @@ document.addEventListener("DOMContentLoaded", () => {
             func: () => {
               const pickText = (sel) => (document.querySelector(sel)?.textContent || "").trim();
               const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute("content") || "";
-              const h1Title = pickText("h1.ui-pdp-title") || pickText("h1");
+              const h1Title =
+                pickText("h1.ui-pdp-title") ||
+                pickText("#productTitle") ||
+                pickText('h1[data-testid="heading-product-title"]') ||
+                pickText("h1");
               const title = (h1Title || ogTitle.split("|")[0] || document.title || "").trim();
 
               const ogImg = document.querySelector('meta[property="og:image"]')?.getAttribute("content") || "";
               const mlImg = document.querySelector(".ui-pdp-gallery__figure img")?.getAttribute("src") || "";
-              const amzImg = document.querySelector("#landingImage")?.getAttribute("src") || "";
+              const amzImg =
+                document.querySelector("#landingImage")?.getAttribute("data-old-hires") ||
+                document.querySelector("#landingImage")?.getAttribute("src") ||
+                "";
               const firstImg = Array.from(document.querySelectorAll("img"))
                 .map((im) => im.getAttribute("src") || "")
                 .find((s) => s.startsWith("http") && !s.includes("sprite") && !s.includes("logo"));
@@ -451,13 +458,46 @@ document.addEventListener("DOMContentLoaded", () => {
                 return parseFloat(clean) || 0;
               };
 
-              // Mercado Livre price selector
+              // 1) Mercado Livre price selector
               let price = 0;
               const mlMainFrac = document.querySelector(".ui-pdp-price__second-line .andes-money-amount__fraction")?.textContent;
               const mlMainCents = document.querySelector(".ui-pdp-price__second-line .andes-money-amount__cents")?.textContent;
               if (mlMainFrac) {
                 price = parsePrice(`${mlMainFrac},${mlMainCents || "00"}`);
               }
+              // 2) Amazon price selector
+              if (!price) {
+                const amzOff =
+                  pickText("#corePriceDisplay_desktop_feature_div .a-price .a-offscreen") ||
+                  pickText("#corePrice_feature_div .a-price .a-offscreen") ||
+                  pickText(".a-price .a-offscreen");
+                price = parsePrice(amzOff);
+              }
+              // 3) Magalu price selector
+              if (!price) {
+                price = parsePrice(pickText('[data-testid="price-value"]'));
+              }
+              // 4) JSON-LD schema.org Product price (AliExpress, TikTok, lojas gerais)
+              if (!price) {
+                const ldNodes = document.querySelectorAll('script[type="application/ld+json"]');
+                for (const s of ldNodes) {
+                  try {
+                    const obj = JSON.parse(s.textContent || "{}");
+                    const list = Array.isArray(obj) ? obj : [obj];
+                    for (const item of list) {
+                      const p = item?.offers?.price || item?.offers?.[0]?.price || item?.offers?.lowPrice;
+                      if (p) {
+                        price = parsePrice(p);
+                        if (price > 0) break;
+                      }
+                    }
+                  } catch {
+                    // ignore invalid JSON-LD
+                  }
+                  if (price > 0) break;
+                }
+              }
+              // 5) Meta tags e fallback
               if (!price) {
                 const metaPrice =
                   document.querySelector('meta[itemprop="price"]')?.getAttribute("content") ||
@@ -475,6 +515,10 @@ document.addEventListener("DOMContentLoaded", () => {
               const mlOrigCents = document.querySelector(".ui-pdp-price__original-value .andes-money-amount__cents")?.textContent;
               if (mlOrigFrac) {
                 normalPrice = parsePrice(`${mlOrigFrac},${mlOrigCents || "00"}`);
+              }
+              if (!normalPrice) {
+                const amzOrig = pickText(".basisPrice .a-offscreen") || pickText('[data-testid="price-original"]');
+                normalPrice = parsePrice(amzOrig);
               }
               return { title, price, normalPrice, imageUrl };
             },
