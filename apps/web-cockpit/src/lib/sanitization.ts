@@ -49,7 +49,13 @@ export function extrairMensagemErro(erro: unknown): string {
       erro.message.includes("Failed to fetch") ||
       erro.message.includes("NetworkError")
     ) {
-      return "Não foi possível conectar ao motor local na porta 8000. Verifique se o serviço Python está ativo e clique em Tentar novamente.";
+      const apiEnv =
+        process.env.NEXT_PUBLIC_API_URL || process.env.NEXT_PUBLIC_API_BASE || "";
+      const isLocal =
+        !apiEnv || apiEnv.includes("127.0.0.1") || apiEnv.includes("localhost");
+      return isLocal
+        ? "Não foi possível conectar ao motor local na porta 8000. Verifique se o serviço Python está ativo e clique em Tentar novamente."
+        : "O servidor da API (Render) está acordando ou reiniciando. Aguarde ~15 segundos e clique em Tentar novamente.";
     }
     return erro.message;
   }
