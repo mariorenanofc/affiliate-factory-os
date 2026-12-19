@@ -1985,10 +1985,10 @@ def mark_product_whatsapp_sent(product_id: int) -> Dict[str, Any]:
     now = utc_now_iso()
     conn.execute(
         """
-        INSERT INTO scheduled_dispatches (profile_id, product_id, channel, target_group, payload_text, media_url, scheduled_for, status, created_at)
-        VALUES (1, ?, 'whatsapp_queue', 'whatsapp_web', ?, ?, ?, 'sent', ?)
+        INSERT INTO scheduled_dispatches (profile_id, product_id, channel, target_group, payload_text, media_url, scheduled_for, status, sent_at, created_at)
+        VALUES (1, ?, 'whatsapp_queue', 'whatsapp_web', ?, ?, ?, 'sent', ?, ?)
         """,
-        (product_id, str(prod["title"] or ""), str(prod["image_url"] or ""), now, now),
+        (product_id, str(prod["title"] or ""), str(prod["image_url"] or ""), now, now, now),
     )
     conn.commit()
     conn.close()

@@ -399,7 +399,9 @@ document.addEventListener("DOMContentLoaded", () => {
         });
         const claimJson = await claimRes.json().catch(() => ({}));
         if (!claimRes.ok) {
-          statusEl.textContent = claimJson.detail || "Envio bloqueado pelo servidor.";
+          statusEl.textContent =
+            claimJson.detail ||
+            `Servidor reiniciando ou indisponível (HTTP ${claimRes.status}). Aguarde 30s e tente novamente.`;
           void loadReadyOffers();
           return;
         }
