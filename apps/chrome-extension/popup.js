@@ -1,4 +1,5 @@
 const API = "https://affiliate-factory-api.onrender.com";
+const WEB_OFFER_BASE = "https://affiliatefactory.vercel.app/oferta";
 
 let activeUrl = "";
 let activeTabId = null;
@@ -35,13 +36,14 @@ async function injectWhatsAppText(tabId, text, autoSend) {
       box.dispatchEvent(new InputEvent("input", { bubbles: true }));
 
       if (shouldSend) {
+        // Aguarda 1.6s para o WhatsApp Web carregar o card OpenGraph com a foto do produto
         setTimeout(() => {
           const sendBtn =
             document.querySelector('button[data-testid="send"]') ||
             document.querySelector('span[data-icon="send"]')?.closest("button") ||
             document.querySelector('button[aria-label="Enviar"]');
           if (sendBtn) sendBtn.click();
-        }, 350);
+        }, 1600);
       }
       return { ok: true };
     },
@@ -144,11 +146,17 @@ document.addEventListener("DOMContentLoaded", () => {
 
       const queueOffers = (schedData.upcoming || [])
         .filter((d) => d.payload_text)
-        .map((d) => ({
-          dispatchId: d.id,
-          label: `Fila #${d.id} (${d.channel === "whatsapp_queue" ? "WhatsApp" : "Agendado"})`,
-          text: d.payload_text,
-        }));
+        .map((d) => {
+          let msg = String(d.payload_text || "");
+          if (d.product_id && !msg.includes("/oferta/")) {
+            msg = `${msg.trim()}\n\n🖼️ Prévia & Link Rápido: ${WEB_OFFER_BASE}/${d.product_id}`;
+          }
+          return {
+            dispatchId: d.id,
+            label: `Fila #${d.id} (${d.channel === "whatsapp_queue" ? "WhatsApp" : "Agendado"})`,
+            text: msg,
+          };
+        });
 
       const productOffers = (Array.isArray(prodData) ? prodData : [])
         .filter((p) => p.affiliate_url && p.compliance_status !== "blocked")
@@ -156,7 +164,7 @@ document.addEventListener("DOMContentLoaded", () => {
         .map((p) => ({
           dispatchId: null,
           label: `Produto #${p.id} • R$ ${Number(p.price || 0).toFixed(2).replace(".", ",")}`,
-          text: `🔥 *${p.title}*\n💸 *Por R$ ${Number(p.price || 0).toFixed(2).replace(".", ",")}*\n\n👉 Link oficial: ${p.affiliate_url}\n\n_Promoção sujeita a alteração de preço e estoque._`,
+          text: `🔥 *${p.title}*\n💸 *Por R$ ${Number(p.price || 0).toFixed(2).replace(".", ",")}*\n\n👉 Comprar com desconto: ${WEB_OFFER_BASE}/${p.id}\n\n_Promoção sujeita a alteração de preço e estoque._`,
         }));
 
       loadedOffers = queueOffers.length > 0 ? queueOffers : productOffers;
