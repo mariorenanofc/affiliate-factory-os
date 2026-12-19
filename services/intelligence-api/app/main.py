@@ -711,7 +711,7 @@ async def inspect_url_endpoint(req: UrlInspectRequest) -> Dict[str, Any]:
         app_id=cfg.get("shopee_app_id", ""),
         app_secret=cfg.get("shopee_app_secret", ""),
         amazon_tag=cfg.get("amazon_tag", ""),
-        meli_tag=cfg.get("meli_tag", ""),
+        meli_tag=cfg.get("meli_affiliate_tag") or cfg.get("meli_tag", ""),
     )
 
 

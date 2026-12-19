@@ -122,9 +122,27 @@ const INITIAL_SETTINGS: SystemSettings = {
   shopee_app_secret: "",
   meli_access_token: "",
   meli_affiliate_tag: "",
+  amazon_tag: "",
   youtube_api_key: "",
   default_voice: "pt-BR-FranciscaNeural",
 };
+
+function formatPlatformBadgeLabel(platform?: string): string {
+  switch ((platform || "").toLowerCase()) {
+    case "shopee":
+      return "Shopee";
+    case "mercadolivre":
+      return "Mercado Livre";
+    case "amazon":
+      return "Amazon";
+    case "aliexpress":
+      return "AliExpress";
+    case "tiktok":
+      return "TikTok Shop";
+    default:
+      return "Outra Loja";
+  }
+}
 
 function formatShopeeSeoCaption(
   hook: string,
@@ -404,6 +422,9 @@ export default function AffiliateGuidedCockpit() {
   const [previewNarration, setPreviewNarration] = useState<string>("");
   const [previewLessonsCount, setPreviewLessonsCount] = useState<number>(0);
   const [loadingScriptPreview, setLoadingScriptPreview] = useState<boolean>(false);
+  const [whatsappSentProductIds, setWhatsappSentProductIds] = useState<Set<number>>(
+    () => new Set()
+  );
 
   const refreshAndroidHealth = useCallback(async () => {
     const health = await checkLocalAndroidAgent();
@@ -521,6 +542,7 @@ export default function AffiliateGuidedCockpit() {
         copilotStateRes,
         aiUsageRes,
         periodReportRes,
+        schedulerRes,
       ] = await Promise.all([
         apiFetch<HealthResponse>("/api/health"),
         apiFetch<DashboardSummaryResponse>("/api/dashboard/summary"),
@@ -546,6 +568,9 @@ export default function AffiliateGuidedCockpit() {
           summary: { published: number; drafts: number; views: number; sales: number; est_commission: number };
           rows: Array<{ period_key: string; published: number; drafts: number; views: number; sales: number; est_commission: number }>;
         }>(`/api/metrics/reports?period=${reportPeriod}`).catch(() => null),
+        apiFetch<{
+          sent?: Array<{ channel?: string; product_id?: number | null }>;
+        }>("/api/scheduler").catch(() => null),
       ]);
 
       setApiOnline(healthRes.status === "online");
@@ -553,6 +578,15 @@ export default function AffiliateGuidedCockpit() {
       if (weeklyRes) setWeeklyPlan(weeklyRes);
       if (aiUsageRes) setAiUsage(aiUsageRes);
       if (periodReportRes) setPeriodReport(periodReportRes);
+      if (schedulerRes?.sent) {
+        const sentSet = new Set<number>();
+        for (const item of schedulerRes.sent) {
+          if (item.channel === "whatsapp_queue" && item.product_id) {
+            sentSet.add(item.product_id);
+          }
+        }
+        setWhatsappSentProductIds(sentSet);
+      }
       if (copilotStateRes?.preferences) {
         setCopilotPrefs(copilotStateRes.preferences);
         const vr = copilotStateRes.preferences.preferred_voice_rate;
@@ -3177,17 +3211,20 @@ export default function AffiliateGuidedCockpit() {
                                     ) : (
                                       <Package className="w-3.5 h-3.5 text-amber-500" />
                                     )}
-                                    {prod.platform === "shopee"
-                                      ? "Shopee"
-                                      : "Mercado Livre"}
+                                    {formatPlatformBadgeLabel(prod.platform)}
                                   </div>
-                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-1.5 mt-0.5">
                                     {prod.in_vitrine ? (
                                       <Layers className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
                                     ) : (
                                       <Flame className="w-3 h-3 text-amber-500" />
                                     )}
-                                    {prod.in_vitrine ? "Vitrine (80%)" : "Feed (20%)"}
+                                    <span>{prod.in_vitrine ? "Vitrine (80%)" : "Feed (20%)"}</span>
+                                    {whatsappSentProductIds.has(prod.id) && (
+                                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 text-[10px] font-bold">
+                                        WhatsApp ✓
+                                      </span>
+                                    )}
                                   </div>
                                 </td>
 
@@ -4129,6 +4166,46 @@ export default function AffiliateGuidedCockpit() {
                             })
                           }
                           placeholder="Seu AppSecret oficial"
+                          className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm disabled:opacity-70 disabled:cursor-not-allowed"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Amazon Tracking ID (tag de associado)
+                        </label>
+                        <input
+                          type="text"
+                          autoComplete="off"
+                          disabled={!editingKeys}
+                          value={settingsForm.amazon_tag || ""}
+                          onChange={(e) =>
+                            setSettingsForm({
+                              ...settingsForm,
+                              amazon_tag: e.target.value,
+                            })
+                          }
+                          placeholder="Ex.: seunome-20"
+                          className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm disabled:opacity-70 disabled:cursor-not-allowed"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Mercado Livre Tag (matt_word)
+                        </label>
+                        <input
+                          type="text"
+                          autoComplete="off"
+                          disabled={!editingKeys}
+                          value={settingsForm.meli_affiliate_tag || ""}
+                          onChange={(e) =>
+                            setSettingsForm({
+                              ...settingsForm,
+                              meli_affiliate_tag: e.target.value,
+                            })
+                          }
+                          placeholder="Sua etiqueta de afiliado ML"
                           className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm disabled:opacity-70 disabled:cursor-not-allowed"
                         />
                       </div>

@@ -286,6 +286,7 @@ export interface SystemSettings {
   meli_access_token: string;
   meli_access_token_is_set?: boolean;
   meli_affiliate_tag: string;
+  amazon_tag?: string;
   youtube_api_key: string;
   youtube_api_key_is_set?: boolean;
   default_voice: string;

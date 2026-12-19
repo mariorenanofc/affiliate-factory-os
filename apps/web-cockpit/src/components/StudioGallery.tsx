@@ -34,7 +34,31 @@ interface StudioGalleryProps {
 }
 
 type StatusFilter = "ALL" | "ready" | "published";
-type PlatformFilter = "ALL" | "shopee" | "mercadolivre";
+type PlatformFilter =
+  | "ALL"
+  | "shopee"
+  | "mercadolivre"
+  | "amazon"
+  | "aliexpress"
+  | "tiktok"
+  | "outros";
+
+function formatPlatformLabel(platform?: string): string {
+  switch ((platform || "").toLowerCase()) {
+    case "shopee":
+      return "Shopee";
+    case "mercadolivre":
+      return "Mercado Livre";
+    case "amazon":
+      return "Amazon";
+    case "aliexpress":
+      return "AliExpress";
+    case "tiktok":
+      return "TikTok Shop";
+    default:
+      return "Outra Loja";
+  }
+}
 
 export function StudioGallery({
   creatives,
@@ -181,6 +205,10 @@ export function StudioGallery({
             <option value="ALL">Todas as plataformas</option>
             <option value="shopee">Shopee</option>
             <option value="mercadolivre">Mercado Livre</option>
+            <option value="amazon">Amazon</option>
+            <option value="aliexpress">AliExpress</option>
+            <option value="tiktok">TikTok Shop</option>
+            <option value="outros">Outras Lojas</option>
           </select>
         </div>
 
@@ -218,7 +246,7 @@ export function StudioGallery({
                   onClick={() => setPlatformFilter("ALL")}
                   className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[11px] font-bold"
                 >
-                  Plataforma: {platformFilter === "shopee" ? "Shopee" : "Mercado Livre"}
+                  Plataforma: {formatPlatformLabel(platformFilter)}
                   <X className="w-3 h-3" />
                 </button>
               )}
@@ -363,7 +391,7 @@ export function StudioGallery({
                   )}
 
                   <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/75 text-white text-[10px] font-bold font-mono">
-                    {job.product_platform === "shopee" ? "Shopee" : "ML"} • {job.duration_sec}s
+                    {formatPlatformLabel(job.product_platform)} • {job.duration_sec}s
                   </span>
 
                   <span
