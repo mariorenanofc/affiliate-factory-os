@@ -1,5 +1,4 @@
 const API = "https://affiliate-factory-api.onrender.com";
-const WEB_OFFER_BASE = "https://affiliatefactory.vercel.app/oferta";
 
 let activeUrl = "";
 let activeTabId = null;
@@ -18,11 +17,28 @@ function setStorage(obj) {
   return new Promise((resolve) => chrome.storage.local.set(obj, resolve));
 }
 
-async function injectWhatsAppText(tabId, text, autoSend) {
+async function fetchImageAsDataUrl(imageUrl) {
+  if (!imageUrl) return "";
+  try {
+    const res = await fetch(imageUrl);
+    if (!res.ok) return "";
+    const blob = await res.blob();
+    return await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(typeof reader.result === "string" ? reader.result : "");
+      reader.onerror = () => resolve("");
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return "";
+  }
+}
+
+async function injectWhatsAppText(tabId, text, imageDataUrl, autoSend) {
   const results = await chrome.scripting.executeScript({
     target: { tabId },
-    args: [text, autoSend],
-    func: (msgText, shouldSend) => {
+    args: [text, imageDataUrl, autoSend],
+    func: (msgText, imgData, shouldSend) => {
       const box =
         document.querySelector('footer div[contenteditable="true"][data-tab="10"]') ||
         document.querySelector('footer div[contenteditable="true"]') ||
@@ -30,22 +46,67 @@ async function injectWhatsAppText(tabId, text, autoSend) {
       if (!box) {
         return { ok: false, error: "Abra um grupo no WhatsApp Web antes de enviar." };
       }
+
+      const clickSend = () => {
+        const sendBtn =
+          document.querySelector('span[data-icon="send"]')?.closest("button") ||
+          document.querySelector('button[data-testid="send"]') ||
+          document.querySelector('div[aria-label="Enviar"][role="button"]') ||
+          document.querySelector('button[aria-label="Enviar"]');
+        if (sendBtn) sendBtn.click();
+      };
+
+      if (imgData && imgData.startsWith("data:")) {
+        try {
+          const [meta, b64] = imgData.split(",");
+          const mimeMatch = /data:([^;]+);/.exec(meta);
+          const mime = mimeMatch ? mimeMatch[1] : "image/jpeg";
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const file = new File([bytes], "oferta.jpg", { type: mime });
+          const dt = new DataTransfer();
+          dt.items.add(file);
+
+          box.focus();
+          const pasteEvt = new ClipboardEvent("paste", {
+            bubbles: true,
+            cancelable: true,
+            clipboardData: dt,
+          });
+          box.dispatchEvent(pasteEvt);
+
+          setTimeout(() => {
+            const captionBoxes = document.querySelectorAll('div[contenteditable="true"]');
+            const captionBox =
+              document.querySelector('div[aria-placeholder*="legenda" i]') ||
+              document.querySelector('div[aria-label*="legenda" i]') ||
+              captionBoxes[captionBoxes.length - 1];
+            if (captionBox) {
+              captionBox.focus();
+              document.execCommand("selectAll", false, null);
+              document.execCommand("insertText", false, msgText);
+              captionBox.dispatchEvent(new InputEvent("input", { bubbles: true }));
+            }
+            if (shouldSend) {
+              setTimeout(clickSend, 600);
+            }
+          }, 950);
+          return { ok: true, withImage: true };
+        } catch {
+          // Fallback para texto se o navegador bloquear ClipboardEvent sintético
+        }
+      }
+
       box.focus();
       document.execCommand("selectAll", false, null);
       document.execCommand("insertText", false, msgText);
       box.dispatchEvent(new InputEvent("input", { bubbles: true }));
 
       if (shouldSend) {
-        // Aguarda 1.6s para o WhatsApp Web carregar o card OpenGraph com a foto do produto
-        setTimeout(() => {
-          const sendBtn =
-            document.querySelector('button[data-testid="send"]') ||
-            document.querySelector('span[data-icon="send"]')?.closest("button") ||
-            document.querySelector('button[aria-label="Enviar"]');
-          if (sendBtn) sendBtn.click();
-        }, 1600);
+        setTimeout(clickSend, 800);
       }
-      return { ok: true };
+      return { ok: true, withImage: false };
     },
   });
   return results && results[0] ? results[0].result : { ok: false, error: "Falha ao acessar WhatsApp Web." };
@@ -116,7 +177,11 @@ document.addEventListener("DOMContentLoaded", () => {
       statusEl.textContent = "Abra web.whatsapp.com e entre no grupo primeiro.";
       return;
     }
-    const res = await injectWhatsAppText(activeTabId, offer.text, autoSend);
+    statusEl.textContent = offer.imageUrl
+      ? "Preparando foto do produto + legenda com link oficial..."
+      : "Colando oferta no grupo...";
+    const imgData = await fetchImageAsDataUrl(offer.imageUrl);
+    const res = await injectWhatsAppText(activeTabId, offer.text, imgData, autoSend);
     if (!res || !res.ok) {
       statusEl.textContent = res?.error || "Não foi possível escrever no WhatsApp Web.";
       return;
@@ -126,11 +191,15 @@ document.addEventListener("DOMContentLoaded", () => {
       if (offer.dispatchId) {
         await fetch(`${API}/api/scheduler/${offer.dispatchId}/mark-sent`, { method: "POST" }).catch(() => {});
       }
-      statusEl.textContent = "Oferta enviada no grupo! Cooldown anti-ban iniciado.";
+      statusEl.textContent = res.withImage
+        ? "Foto + legenda com link oficial enviados no grupo!"
+        : "Oferta enviada no grupo! Cooldown anti-ban iniciado.";
       void updateCooldownBanner();
       void loadReadyOffers();
     } else {
-      statusEl.textContent = "Oferta colada na caixa do grupo! Confira e aperte Enter.";
+      statusEl.textContent = res.withImage
+        ? "Foto + legenda inseridas no grupo! Confira e aperte Enviar."
+        : "Oferta colada na caixa do grupo! Confira e aperte Enter.";
     }
   }
 
@@ -143,29 +212,39 @@ document.addEventListener("DOMContentLoaded", () => {
       ]);
       const schedData = schedRes.ok ? await schedRes.json() : { upcoming: [] };
       const prodData = prodRes.ok ? await prodRes.json() : [];
+      const prodList = Array.isArray(prodData) ? prodData : [];
+      const prodById = new Map(prodList.map((p) => [p.id, p]));
+
+      const resolveImg = (raw) => {
+        if (!raw) return "";
+        if (raw.startsWith("http://") || raw.startsWith("https://")) return raw;
+        return `${API}${raw.startsWith("/") ? raw : `/${raw}`}`;
+      };
 
       const queueOffers = (schedData.upcoming || [])
         .filter((d) => d.payload_text)
         .map((d) => {
-          let msg = String(d.payload_text || "");
-          if (d.product_id && !msg.includes("/oferta/")) {
-            msg = `${msg.trim()}\n\n🖼️ Prévia & Link Rápido: ${WEB_OFFER_BASE}/${d.product_id}`;
-          }
+          const prod = d.product_id ? prodById.get(d.product_id) : null;
           return {
             dispatchId: d.id,
+            imageUrl: resolveImg(d.media_url || prod?.image_url || ""),
             label: `Fila #${d.id} (${d.channel === "whatsapp_queue" ? "WhatsApp" : "Agendado"})`,
-            text: msg,
+            text: String(d.payload_text || "").trim(),
           };
         });
 
-      const productOffers = (Array.isArray(prodData) ? prodData : [])
+      const productOffers = prodList
         .filter((p) => p.affiliate_url && p.compliance_status !== "blocked")
         .slice(0, 8)
-        .map((p) => ({
-          dispatchId: null,
-          label: `Produto #${p.id} • R$ ${Number(p.price || 0).toFixed(2).replace(".", ",")}`,
-          text: `🔥 *${p.title}*\n💸 *Por R$ ${Number(p.price || 0).toFixed(2).replace(".", ",")}*\n\n👉 Comprar com desconto: ${WEB_OFFER_BASE}/${p.id}\n\n_Promoção sujeita a alteração de preço e estoque._`,
-        }));
+        .map((p) => {
+          const priceStr = Number(p.price || 0).toFixed(2).replace(".", ",");
+          return {
+            dispatchId: null,
+            imageUrl: resolveImg(p.image_url || ""),
+            label: `Produto #${p.id} • R$ ${priceStr}`,
+            text: `🔥 *${p.title}*\n\n💸 *Por R$ ${priceStr}*\n\n👉 ${p.affiliate_url}\n\n_Promoção sujeita a alteração de preço e estoque._`,
+          };
+        });
 
       loadedOffers = queueOffers.length > 0 ? queueOffers : productOffers;
 

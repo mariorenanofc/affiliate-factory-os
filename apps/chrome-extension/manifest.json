@@ -8,7 +8,8 @@
     "https://affiliate-factory-api.onrender.com/*",
     "http://127.0.0.1:8000/*",
     "http://localhost:8000/*",
-    "https://web.whatsapp.com/*"
+    "https://web.whatsapp.com/*",
+    "https://*/*"
   ],
   "action": {
     "default_popup": "popup.html",
