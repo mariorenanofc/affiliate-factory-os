@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-from app.database import get_all_settings, get_conn, row_to_dict
+from app.database import get_all_settings, get_conn, row_to_dict, utc_now_iso
 from app.services.trends_radar import fetch_shopee_affiliate_offers
 
 CATEGORIES_META: List[Dict[str, str]] = [
@@ -132,6 +132,85 @@ async def _fetch_mercadolivre_public(
     return out
 
 
+def _upsert_catalog_offers(items: List[Dict[str, Any]]) -> int:
+    """Salva ou atualiza preço/desconto real de ofertas ao vivo no catálogo próprio (Neon Postgres)."""
+    if not items:
+        return 0
+    conn = get_conn()
+    now = utc_now_iso()
+    saved = 0
+    for it in items:
+        ext_id = str(it.get("id") or "").strip()
+        if not ext_id or ext_id.startswith("crm_") or not it.get("link"):
+            continue
+        price_val = float(it.get("priceValue") or 0)
+        if price_val <= 0:
+            continue
+        # Extrai priceFrom numérico se existir
+        pf_raw = it.get("priceFrom")
+        pf_num = None
+        if isinstance(pf_raw, str) and pf_raw.startswith("R$"):
+            try:
+                pf_num = float(pf_raw.replace("R$", "").replace(".", "").replace(",", ".").strip())
+            except Exception:
+                pf_num = None
+        existing = conn.execute("SELECT id FROM catalog_offers WHERE external_id = ?", (ext_id,)).fetchone()
+        if existing:
+            conn.execute(
+                """
+                UPDATE catalog_offers
+                SET title = ?, image_url = ?, price = ?, price_from = ?, discount_pct = ?,
+                    product_url = ?, is_trending = ?, commission_rate = ?, updated_at = ?
+                WHERE external_id = ?
+                """,
+                (
+                    str(it.get("title") or "")[:240],
+                    str(it.get("image") or ""),
+                    price_val,
+                    pf_num,
+                    int(it.get("discountPct") or 0),
+                    str(it.get("link") or ""),
+                    1 if it.get("isTrending") else 0,
+                    float(it.get("commissionRate") or 12.0),
+                    now,
+                    ext_id,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO catalog_offers (
+                    external_id, seller, category, title, image_url, price, price_from,
+                    discount_pct, product_url, is_trending, commission_rate, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ext_id,
+                    str(it.get("seller") or "shopee"),
+                    str(it.get("category") or "home"),
+                    str(it.get("title") or "")[:240],
+                    str(it.get("image") or ""),
+                    price_val,
+                    pf_num,
+                    int(it.get("discountPct") or 0),
+                    str(it.get("link") or ""),
+                    1 if it.get("isTrending") else 0,
+                    float(it.get("commissionRate") or 12.0),
+                    now,
+                ),
+            )
+        saved += 1
+    conn.commit()
+    conn.close()
+    return saved
+
+
+async def sync_catalog_from_apis() -> Dict[str, Any]:
+    """Indexa múltiplas categorias da Shopee e Mercado Livre atualizando preços reais no catálogo."""
+    res = await build_offers_catalog(page=1, limit=60, search="", seller="", category="", sort_by="default")
+    return {"ok": True, "indexed_now": len(res.get("data") or []), "total_catalog": res.get("total", 0)}
+
+
 async def build_offers_catalog(
     page: int = 1,
     limit: int = 30,
@@ -224,8 +303,46 @@ async def build_offers_catalog(
             seen_keys.add(dedup_k)
             items.append(ml)
 
-    # Inclui produtos salvos no CRM de outras lojas sem duplicar os da busca ao vivo
+    # Persiste e atualiza preços reais dos itens ao vivo no catálogo próprio
+    try:
+        _upsert_catalog_offers(items)
+    except Exception:
+        pass
+
+    # Mescla itens já indexados no catálogo próprio (Neon Postgres)
     conn = get_conn()
+    cat_rows = conn.execute(
+        "SELECT * FROM catalog_offers ORDER BY updated_at DESC, id DESC LIMIT 200"
+    ).fetchall()
+    for r in cat_rows:
+        d = row_to_dict(r)
+        if not d:
+            continue
+        title_c = str(d.get("title") or "").strip()
+        dedup_k = title_c.lower()[:55]
+        if dedup_k in seen_keys:
+            continue
+        seen_keys.add(dedup_k)
+        p_val = float(d.get("price") or 0)
+        pf_val = float(d.get("price_from") or 0) if d.get("price_from") else 0.0
+        items.append(
+            {
+                "id": str(d.get("external_id") or f"cat_{d['id']}"),
+                "title": title_c,
+                "image": str(d.get("image_url") or ""),
+                "price": _fmt_brl(p_val),
+                "priceValue": p_val,
+                "priceFrom": _fmt_brl(pf_val) if pf_val > p_val else None,
+                "discountPct": int(d.get("discount_pct") or 0),
+                "category": str(d.get("category") or "home"),
+                "seller": str(d.get("seller") or "shopee"),
+                "link": str(d.get("product_url") or ""),
+                "isTrending": bool(d.get("is_trending")),
+                "commissionRate": float(d.get("commission_rate") or 12.0),
+            }
+        )
+
+    # Inclui produtos salvos no CRM de outras lojas sem duplicar os da busca ao vivo
     db_rows = conn.execute(
         "SELECT * FROM products WHERE compliance_status != 'blocked' ORDER BY id DESC LIMIT 40"
     ).fetchall()

@@ -766,6 +766,13 @@ async def get_offers_catalog_endpoint(
     )
 
 
+@app.post("/api/offers/catalog/sync")
+async def sync_offers_catalog_endpoint() -> Dict[str, Any]:
+    from app.services.offers_catalog import sync_catalog_from_apis
+
+    return await sync_catalog_from_apis()
+
+
 @app.get("/api/products/shopee-discover")
 async def shopee_discover_endpoint(keyword: str = Query(default="organizador")) -> Dict[str, Any]:
     cfg = get_all_settings()

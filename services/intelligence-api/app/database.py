@@ -440,6 +440,22 @@ def init_db() -> None:
             FOREIGN KEY (rotator_id) REFERENCES group_rotators(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS catalog_offers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            external_id TEXT NOT NULL UNIQUE,
+            seller TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'home',
+            title TEXT NOT NULL,
+            image_url TEXT NOT NULL DEFAULT '',
+            price REAL NOT NULL DEFAULT 0.0,
+            price_from REAL,
+            discount_pct INTEGER NOT NULL DEFAULT 0,
+            product_url TEXT NOT NULL,
+            is_trending INTEGER NOT NULL DEFAULT 0,
+            commission_rate REAL NOT NULL DEFAULT 12.0,
+            updated_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS scheduled_dispatches (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             profile_id INTEGER NOT NULL DEFAULT 1,
