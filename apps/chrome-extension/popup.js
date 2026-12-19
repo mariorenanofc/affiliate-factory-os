@@ -62,11 +62,9 @@ async function injectWhatsAppText(tabId, text, imageDataUrl, autoSend) {
             clipboardData: dtText,
           });
           targetEl.dispatchEvent(pasteTextEvt);
-          if ((targetEl.innerText || "").includes(text.slice(0, 12))) {
-            return;
-          }
+          return;
         } catch {
-          // fallback abaixo
+          // fallback abaixo somente se ClipboardEvent lançar exceção
         }
 
         const lines = text.split("\n");
