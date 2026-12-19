@@ -415,19 +415,93 @@ document.addEventListener("DOMContentLoaded", () => {
       statusEl.textContent = "Abra um produto (Shopee, Mercado Livre, Amazon, AliExpress ou TikTok).";
       return;
     }
-    statusEl.textContent = "Lendo produto e gerando Story...";
+    statusEl.textContent = "Lendo produto da página e gerando Story...";
     btnGen.disabled = true;
     try {
+      // 1. Extrai título, preço real, preço riscado e foto direto do DOM da aba aberta (imune a bloqueio 403 no servidor)
+      let domData = { title: "", price: 0, normalPrice: 0, imageUrl: "" };
+      if (activeTabId) {
+        try {
+          const domRes = await chrome.scripting.executeScript({
+            target: { tabId: activeTabId },
+            func: () => {
+              const pickText = (sel) => (document.querySelector(sel)?.textContent || "").trim();
+              const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute("content") || "";
+              const h1Title = pickText("h1.ui-pdp-title") || pickText("h1");
+              const title = (h1Title || ogTitle.split("|")[0] || document.title || "").trim();
+
+              const ogImg = document.querySelector('meta[property="og:image"]')?.getAttribute("content") || "";
+              const mlImg = document.querySelector(".ui-pdp-gallery__figure img")?.getAttribute("src") || "";
+              const amzImg = document.querySelector("#landingImage")?.getAttribute("src") || "";
+              const firstImg = Array.from(document.querySelectorAll("img"))
+                .map((im) => im.getAttribute("src") || "")
+                .find((s) => s.startsWith("http") && !s.includes("sprite") && !s.includes("logo"));
+              const imageUrl = mlImg || amzImg || ogImg || firstImg || "";
+
+              const parsePrice = (raw) => {
+                if (!raw) return 0;
+                const clean = String(raw).replace(/[^\d.,]/g, "").trim();
+                if (!clean) return 0;
+                if (clean.includes(",") && clean.includes(".")) {
+                  return parseFloat(clean.replace(/\./g, "").replace(",", ".")) || 0;
+                }
+                if (clean.includes(",")) {
+                  return parseFloat(clean.replace(",", ".")) || 0;
+                }
+                return parseFloat(clean) || 0;
+              };
+
+              // Mercado Livre price selector
+              let price = 0;
+              const mlMainFrac = document.querySelector(".ui-pdp-price__second-line .andes-money-amount__fraction")?.textContent;
+              const mlMainCents = document.querySelector(".ui-pdp-price__second-line .andes-money-amount__cents")?.textContent;
+              if (mlMainFrac) {
+                price = parsePrice(`${mlMainFrac},${mlMainCents || "00"}`);
+              }
+              if (!price) {
+                const metaPrice =
+                  document.querySelector('meta[itemprop="price"]')?.getAttribute("content") ||
+                  document.querySelector('meta[property="product:price:amount"]')?.getAttribute("content") ||
+                  "";
+                price = parsePrice(metaPrice);
+              }
+              if (!price) {
+                const bodyM = (document.body?.innerText || "").match(/R\$\s*([\d.]+,\d{2})/);
+                if (bodyM) price = parsePrice(bodyM[1]);
+              }
+
+              let normalPrice = 0;
+              const mlOrigFrac = document.querySelector(".ui-pdp-price__original-value .andes-money-amount__fraction")?.textContent;
+              const mlOrigCents = document.querySelector(".ui-pdp-price__original-value .andes-money-amount__cents")?.textContent;
+              if (mlOrigFrac) {
+                normalPrice = parsePrice(`${mlOrigFrac},${mlOrigCents || "00"}`);
+              }
+              return { title, price, normalPrice, imageUrl };
+            },
+          });
+          if (domRes && domRes[0] && domRes[0].result) {
+            domData = domRes[0].result;
+          }
+        } catch {
+          // segue com inspect-url
+        }
+      }
+
       const r1 = await fetch(`${API}/api/products/inspect-url`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: activeUrl, commission_rate: 12 }),
       });
-      if (!r1.ok) throw new Error("Falha ao ler link.");
-      const info = await r1.json();
+      const info = r1.ok ? await r1.json() : {};
+
+      const isGenericTitle = !info.title || info.title === "Produto via Link" || info.title === "Produto Capturado";
+      const finalTitle = (!isGenericTitle ? info.title : domData.title) || domData.title || "Produto Capturado";
+      const finalPrice = (info.price && info.price !== 49.9 ? info.price : domData.price) || domData.price || info.price || 49.9;
+      const finalImage = info.image_url || domData.imageUrl || "";
 
       const isFlash = chkFlashSale.checked;
-      const normalPriceVal = parseFloat(String(normalPriceInput.value || "").replace(",", "."));
+      const normalPriceVal =
+        parseFloat(String(normalPriceInput.value || "").replace(",", ".")) || domData.normalPrice || 0;
       const hours = Number(flashDurationSelect.value || 4);
       const endsAtIso = isFlash
         ? new Date(Date.now() + hours * 3600 * 1000).toISOString()
@@ -438,17 +512,17 @@ document.addEventListener("DOMContentLoaded", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           niche_profile_id: 1,
-          title: info.title || "Produto Capturado",
-          platform: info.platform || "shopee",
+          title: finalTitle,
+          platform: info.platform || (activeUrl.includes("mercadolivre") ? "mercadolivre" : "shopee"),
           category: "Casa & Cozinha",
           original_url: info.original_url || activeUrl,
           affiliate_url: info.affiliate_url || activeUrl,
-          price: info.price || 49.9,
+          price: finalPrice,
           normal_price: isFlash && Number.isFinite(normalPriceVal) && normalPriceVal > 0 ? normalPriceVal : null,
           flash_sale_ends_at: endsAtIso,
           is_flash_sale: isFlash,
           commission_rate: info.commission_rate || 12,
-          image_url: info.image_url || "",
+          image_url: finalImage,
         }),
       });
       if (!r2.ok) throw new Error("Falha ao salvar produto.");
