@@ -47,6 +47,48 @@ async function injectWhatsAppText(tabId, text, imageDataUrl, autoSend) {
         return { ok: false, error: "Abra um grupo no WhatsApp Web antes de enviar." };
       }
 
+      const insertWithNewlines = (targetEl, text) => {
+        targetEl.focus();
+        document.execCommand("selectAll", false, null);
+        document.execCommand("delete", false, null);
+
+        // WhatsApp Web (Lexical) preserva quebras de linha via ClipboardEvent('paste') text/plain
+        try {
+          const dtText = new DataTransfer();
+          dtText.setData("text/plain", text);
+          const pasteTextEvt = new ClipboardEvent("paste", {
+            bubbles: true,
+            cancelable: true,
+            clipboardData: dtText,
+          });
+          targetEl.dispatchEvent(pasteTextEvt);
+          if ((targetEl.innerText || "").includes(text.slice(0, 12))) {
+            return;
+          }
+        } catch {
+          // fallback abaixo
+        }
+
+        const lines = text.split("\n");
+        lines.forEach((line, idx) => {
+          if (line) {
+            document.execCommand("insertText", false, line);
+          }
+          if (idx < lines.length - 1) {
+            targetEl.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key: "Enter",
+                code: "Enter",
+                keyCode: 13,
+                which: 13,
+                shiftKey: true,
+                bubbles: true,
+              })
+            );
+          }
+        });
+      };
+
       const clickSend = () => {
         const sendBtn =
           document.querySelector('span[data-icon="send"]')?.closest("button") ||
@@ -83,10 +125,7 @@ async function injectWhatsAppText(tabId, text, imageDataUrl, autoSend) {
               document.querySelector('div[aria-label*="legenda" i]') ||
               captionBoxes[captionBoxes.length - 1];
             if (captionBox) {
-              captionBox.focus();
-              document.execCommand("selectAll", false, null);
-              document.execCommand("insertText", false, msgText);
-              captionBox.dispatchEvent(new InputEvent("input", { bubbles: true }));
+              insertWithNewlines(captionBox, msgText);
             }
             if (shouldSend) {
               setTimeout(clickSend, 600);
@@ -98,10 +137,7 @@ async function injectWhatsAppText(tabId, text, imageDataUrl, autoSend) {
         }
       }
 
-      box.focus();
-      document.execCommand("selectAll", false, null);
-      document.execCommand("insertText", false, msgText);
-      box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      insertWithNewlines(box, msgText);
 
       if (shouldSend) {
         setTimeout(clickSend, 800);
