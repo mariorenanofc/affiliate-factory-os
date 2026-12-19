@@ -138,6 +138,7 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
                 format_utc_iso,
                 parse_iso_utc,
                 resolve_dispatch_assets,
+                resolve_media_via_inspect,
             )
 
             text = str(args.get("payload_text") or "").strip()
@@ -159,6 +160,8 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
                 target_group=req_group,
                 channel=channel,
             )
+            if not resolved_media:
+                resolved_media = await resolve_media_via_inspect(text, cfg)
             audit_json = _append_audit_entry(
                 "[]",
                 "new",

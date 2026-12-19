@@ -1630,12 +1630,12 @@ async def proxy_external_image(url: str = Query(...)) -> Response:
 
 
 @app.get("/api/scheduler")
-def list_scheduled_dispatches(
+async def list_scheduled_dispatches(
     profile_id: int = Query(default=1),
     due_only: bool = Query(default=False),
 ) -> Dict[str, Any]:
     from app.services.scheduler_service import (
-        auto_heal_whatsapp_queue,
+        auto_heal_whatsapp_queue_async,
         enrich_dispatch_item,
         get_whatsapp_antiban_status,
         release_expired_locks,
@@ -1644,7 +1644,7 @@ def list_scheduled_dispatches(
     conn = get_conn()
     _restore_expired_flash_sales(conn)
     release_expired_locks(conn)
-    auto_heal_whatsapp_queue(conn)
+    await auto_heal_whatsapp_queue_async(conn, get_all_settings())
     rows = conn.execute(
         "SELECT * FROM scheduled_dispatches WHERE profile_id = ? ORDER BY id DESC LIMIT 150",
         (profile_id,),

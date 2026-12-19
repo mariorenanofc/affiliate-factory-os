@@ -291,3 +291,49 @@ def auto_heal_whatsapp_queue(conn: Any) -> int:
     if healed:
         conn.commit()
     return healed
+
+
+async def resolve_media_via_inspect(payload_text: str, cfg: Optional[Dict[str, str]] = None) -> str:
+    """Fallback: extrai o link da oferta no texto e consulta inspect_product_url para obter image_url."""
+    urls = re.findall(r"https?://[^\s]+", payload_text or "")
+    if not urls:
+        return ""
+    target_url = urls[0].rstrip(".,);!")
+    try:
+        from app.services.trends_radar import inspect_product_url
+
+        settings = cfg or {}
+        info = await inspect_product_url(
+            target_url,
+            app_id=settings.get("shopee_app_id", ""),
+            app_secret=settings.get("shopee_app_secret", ""),
+            amazon_tag=settings.get("amazon_partner_tag", ""),
+            meli_tag=settings.get("meli_affiliate_tag", ""),
+        )
+        return str(info.get("image_url") or "").strip()
+    except Exception:
+        return ""
+
+
+async def auto_heal_whatsapp_queue_async(conn: Any, cfg: Optional[Dict[str, str]] = None) -> int:
+    healed = auto_heal_whatsapp_queue(conn)
+    rows = conn.execute(
+        """
+        SELECT id, payload_text
+        FROM scheduled_dispatches
+        WHERE channel = 'whatsapp_queue' AND status IN ('pending', 'failed')
+          AND media_url = ''
+        LIMIT 5
+        """
+    ).fetchall()
+    for r in rows:
+        img = await resolve_media_via_inspect(str(r["payload_text"] or ""), cfg)
+        if img:
+            conn.execute(
+                "UPDATE scheduled_dispatches SET media_url = ? WHERE id = ?",
+                (img, r["id"]),
+            )
+            healed += 1
+    if healed:
+        conn.commit()
+    return healed
