@@ -62,6 +62,7 @@ import {
 } from "../components/CopilotDrawer";
 import { ProductWorkspaceModal } from "../components/ProductWorkspaceModal";
 import { AdminLockScreen } from "../components/AdminLockScreen";
+import { LATEST_EXTENSION_VERSION } from "../lib/extensionVersion";
 import { ScriptPreviewModal } from "../components/ScriptPreviewModal";
 import { MonitoringDashboard } from "../components/MonitoringDashboard";
 import { StudioGallery } from "../components/StudioGallery";
@@ -176,7 +177,22 @@ interface AiUsageSummary {
 export default function AffiliateGuidedCockpit() {
   const [adminChecked, setAdminChecked] = useState<boolean>(false);
   const [adminUnlocked, setAdminUnlocked] = useState<boolean>(false);
+  const [extUpdateDismissed, setExtUpdateDismissed] = useState<boolean>(false);
+  const [installedExtVersion, setInstalledExtVersion] = useState<string | null>(null);
   const [station, setStation] = useState<StationId>("start");
+
+  useEffect(() => {
+    const syncExtVersion = () => {
+      const v = document.documentElement.getAttribute("data-af-ext-version");
+      setInstalledExtVersion(v || "outdated");
+    };
+    const timer = setTimeout(syncExtVersion, 600);
+    window.addEventListener("af-extension-detected", syncExtVersion);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("af-extension-detected", syncExtVersion);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -1517,6 +1533,38 @@ export default function AffiliateGuidedCockpit() {
   return (
     <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col lg:flex-row bg-[var(--background)] text-[var(--foreground)]">
       {/* Aviso flutuante discreto e claro */}
+      {!extUpdateDismissed &&
+        installedExtVersion !== null &&
+        installedExtVersion !== LATEST_EXTENSION_VERSION && (
+          <div className="fixed top-3 right-4 z-[55] max-w-md bg-amber-50 dark:bg-amber-950/90 border border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100 px-4 py-2.5 rounded-2xl shadow-lg text-xs flex items-center justify-between gap-3">
+            <div>
+              <strong>Extensão do Chrome desatualizada</strong> (esperada v{LATEST_EXTENSION_VERSION}).
+              <span className="block text-[11px] opacity-85">
+                Abra <code>chrome://extensions</code> e clique em Recarregar (↻).
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  void copyToClipboard("ext_url", "chrome://extensions");
+                  showNotice("Endereço chrome://extensions copiado! Cole em uma nova aba e clique em Recarregar (↻).");
+                }}
+                className="press-feedback px-2.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px]"
+              >
+                Copiar chrome://extensions
+              </button>
+              <button
+                type="button"
+                onClick={() => setExtUpdateDismissed(true)}
+                className="px-2 py-1 rounded-lg hover:bg-black/10 text-[11px] font-bold"
+                aria-label="Fechar aviso de extensão"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        )}
       {feedbackBanner && (
         <div
           role="status"

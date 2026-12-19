@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Affiliate Factory OS — Capturador & WhatsApp",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Capture ofertas da Shopee/ML e envie a fila de promoções no WhatsApp Web com proteção anti-ban.",
   "permissions": ["activeTab", "scripting", "storage"],
   "host_permissions": [
@@ -10,6 +10,16 @@
     "http://localhost:8000/*",
     "https://web.whatsapp.com/*",
     "https://*/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://affiliatefactory.vercel.app/*",
+        "http://localhost:3000/*"
+      ],
+      "js": ["content_bridge.js"],
+      "run_at": "document_idle"
+    }
   ],
   "action": {
     "default_popup": "popup.html",
