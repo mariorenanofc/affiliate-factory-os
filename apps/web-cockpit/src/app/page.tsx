@@ -61,6 +61,7 @@ import {
   type CopilotPreferences,
 } from "../components/CopilotDrawer";
 import { ProductWorkspaceModal } from "../components/ProductWorkspaceModal";
+import { AdminLockScreen } from "../components/AdminLockScreen";
 import { ScriptPreviewModal } from "../components/ScriptPreviewModal";
 import { MonitoringDashboard } from "../components/MonitoringDashboard";
 import { StudioGallery } from "../components/StudioGallery";
@@ -173,7 +174,43 @@ interface AiUsageSummary {
 }
 
 export default function AffiliateGuidedCockpit() {
+  const [adminChecked, setAdminChecked] = useState<boolean>(false);
+  const [adminUnlocked, setAdminUnlocked] = useState<boolean>(false);
   const [station, setStation] = useState<StationId>("start");
+
+  useEffect(() => {
+    let cancelled = false;
+    const checkAdmin = async () => {
+      try {
+        const savedToken =
+          typeof window !== "undefined"
+            ? window.localStorage.getItem("af_admin_unlocked_token") || ""
+            : "";
+        const res = await apiFetch<{ ok: boolean; protected?: boolean }>(
+          "/api/admin/verify-access",
+          {
+            method: "POST",
+            body: JSON.stringify({ code: savedToken }),
+          }
+        );
+        if (!cancelled && res.ok) {
+          setAdminUnlocked(true);
+        }
+      } catch {
+        if (!cancelled) {
+          setAdminUnlocked(false);
+        }
+      } finally {
+        if (!cancelled) {
+          setAdminChecked(true);
+        }
+      }
+    };
+    void checkAdmin();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const firstLoadDone = useRef<boolean>(false);
   const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState<boolean>(false);
@@ -1453,6 +1490,29 @@ export default function AffiliateGuidedCockpit() {
   ];
 
   const activeNav = navItems.find((n) => n.id === station) || navItems[0];
+
+  if (!adminChecked) {
+    return (
+      <main className="min-h-screen bg-[#0b1120] text-slate-300 flex items-center justify-center text-xs font-semibold">
+        Verificando acesso...
+      </main>
+    );
+  }
+
+  if (!adminUnlocked) {
+    return (
+      <AdminLockScreen
+        onUnlock={(token) => {
+          try {
+            window.localStorage.setItem("af_admin_unlocked_token", token);
+          } catch {
+            // ignore storage errors
+          }
+          setAdminUnlocked(true);
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col lg:flex-row bg-[var(--background)] text-[var(--foreground)]">

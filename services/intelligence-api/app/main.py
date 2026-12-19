@@ -1789,6 +1789,28 @@ def _require_admin_token_if_remote(request: Request) -> None:
         )
 
 
+@app.post("/api/admin/verify-access")
+def verify_admin_access(payload: Dict[str, Any]) -> Dict[str, Any]:
+    import secrets
+
+    code = str(payload.get("code") or "").strip()
+    valid_tokens = list(_get_valid_mcp_tokens())
+    admin_pin = str(os.environ.get("ADMIN_ACCESS_PIN") or "").strip()
+    if admin_pin:
+        valid_tokens.append(admin_pin)
+
+    if not valid_tokens:
+        return {"ok": True, "protected": False}
+
+    if code and any(secrets.compare_digest(code, vt) for vt in valid_tokens if vt):
+        return {"ok": True, "protected": True}
+
+    raise HTTPException(
+        status_code=401,
+        detail="Token de acesso inválido. Use seu MCP_ACCESS_TOKEN (ou ADMIN_ACCESS_PIN).",
+    )
+
+
 @app.get("/api/backup/export")
 def export_safe_backup(request: Request) -> Dict[str, Any]:
     """
