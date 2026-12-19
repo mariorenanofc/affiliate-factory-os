@@ -1629,6 +1629,122 @@ async def proxy_external_image(url: str = Query(...)) -> Response:
         raise HTTPException(status_code=502, detail="Falha ao baixar imagem externa.")
 
 
+@app.get("/api/media/gdrive/{file_id}")
+async def stream_gdrive_video(file_id: str) -> Response:
+    from app.services.gdrive_storage import download_gdrive_file_bytes
+
+    clean_id = re.sub(r"[^a-zA-Z0-9_-]", "", file_id or "")
+    if not clean_id:
+        raise HTTPException(status_code=400, detail="ID do arquivo inválido.")
+    try:
+        content, ctype = await download_gdrive_file_bytes(clean_id, get_all_settings())
+        return Response(content=content, media_type=ctype or "video/mp4")
+    except Exception as err:
+        raise HTTPException(status_code=502, detail=str(err))
+
+
+@app.get("/api/videos/assets")
+def list_video_assets(profile_id: int = Query(default=1)) -> Dict[str, Any]:
+    from app.services.gdrive_storage import is_gdrive_configured
+
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM video_assets WHERE profile_id = ? ORDER BY id DESC LIMIT 40",
+        (profile_id,),
+    ).fetchall()
+    conn.close()
+    items = [row_to_dict(r) for r in rows if r is not None]
+    return {"items": items, "gdrive_configured": is_gdrive_configured(get_all_settings())}
+
+
+@app.post("/api/videos/download-url")
+async def download_and_compress_video_url(payload: Dict[str, Any]) -> Dict[str, Any]:
+    from app.services.video_downloader import download_compress_and_store_video
+
+    url = str(payload.get("url") or "").strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="Informe o link do vídeo (TikTok, Instagram, YouTube ou Shopee).")
+    profile_id = int(payload.get("profile_id") or 1)
+    product_id = int(payload["product_id"]) if payload.get("product_id") else None
+    compress_9_16 = bool(payload.get("compress_9_16", True))
+    remix_mirror = bool(payload.get("remix_mirror", False))
+    remix_mute_audio = bool(payload.get("remix_mute_audio", False))
+
+    cfg = get_all_settings()
+    try:
+        res = await download_compress_and_store_video(
+            url,
+            cfg,
+            product_id=product_id,
+            compress_9_16=compress_9_16,
+            remix_mirror=remix_mirror,
+            remix_mute_audio=remix_mute_audio,
+        )
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    except Exception as err:
+        raise HTTPException(status_code=502, detail=str(err))
+
+    now = utc_now_iso()
+    remix_json = json.dumps(
+        {
+            "compress_9_16": compress_9_16,
+            "remix_mirror": remix_mirror,
+            "remix_mute_audio": remix_mute_audio,
+        },
+        ensure_ascii=False,
+    )
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO video_assets (
+            profile_id, product_id, source_url, platform, title, duration_sec,
+            original_size_bytes, compressed_size_bytes, storage_provider,
+            gdrive_file_id, playback_url, remix_options_json, status, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?)
+        """,
+        (
+            profile_id,
+            res.get("product_id"),
+            res["source_url"],
+            res["platform"],
+            res["title"],
+            res["duration_sec"],
+            res["original_size_bytes"],
+            res["compressed_size_bytes"],
+            res["storage_provider"],
+            res["gdrive_file_id"],
+            res["playback_url"],
+            remix_json,
+            now,
+        ),
+    )
+    vid_id = cur.lastrowid
+    conn.commit()
+    row = conn.execute("SELECT * FROM video_assets WHERE id = ?", (vid_id,)).fetchone()
+    conn.close()
+    return {"ok": True, "asset": row_to_dict(row)}
+
+
+@app.delete("/api/videos/assets/{asset_id}")
+async def delete_video_asset(asset_id: int) -> Dict[str, Any]:
+    from app.services.gdrive_storage import delete_gdrive_file
+
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM video_assets WHERE id = ?", (asset_id,)).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Vídeo não encontrado.")
+    item = row_to_dict(row)
+    if item and item.get("gdrive_file_id"):
+        await delete_gdrive_file(str(item["gdrive_file_id"]), get_all_settings())
+    conn.execute("DELETE FROM video_assets WHERE id = ?", (asset_id,))
+    conn.commit()
+    conn.close()
+    return {"ok": True, "id": asset_id}
+
+
 @app.get("/api/scheduler")
 async def list_scheduled_dispatches(
     profile_id: int = Query(default=1),

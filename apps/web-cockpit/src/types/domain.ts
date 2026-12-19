@@ -293,6 +293,10 @@ export interface SystemSettings {
   youtube_api_key: string;
   youtube_api_key_is_set?: boolean;
   default_voice: string;
+  google_drive_client_id?: string;
+  google_drive_client_secret?: string;
+  google_drive_refresh_token?: string;
+  google_drive_folder_id?: string;
   video_engine_mode?: string;
   has_shopee_account?: string;
   has_meli_account?: string;

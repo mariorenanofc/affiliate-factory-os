@@ -523,6 +523,25 @@ def init_db() -> None:
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS video_assets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_id INTEGER NOT NULL DEFAULT 1,
+            product_id INTEGER,
+            source_url TEXT NOT NULL,
+            platform TEXT NOT NULL DEFAULT 'generic',
+            title TEXT NOT NULL DEFAULT '',
+            duration_sec INTEGER NOT NULL DEFAULT 0,
+            original_size_bytes INTEGER NOT NULL DEFAULT 0,
+            compressed_size_bytes INTEGER NOT NULL DEFAULT 0,
+            storage_provider TEXT NOT NULL DEFAULT 'local',
+            gdrive_file_id TEXT NOT NULL DEFAULT '',
+            playback_url TEXT NOT NULL DEFAULT '',
+            remix_options_json TEXT NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'ready',
+            error_message TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
         """
     )
 
@@ -929,6 +948,10 @@ def get_all_settings() -> Dict[str, str]:
         "youtube_api_key": "YOUTUBE_API_KEY",
         "telegram_bot_token": "TELEGRAM_BOT_TOKEN",
         "mcp_access_token": "MCP_ACCESS_TOKEN",
+        "google_drive_client_id": "GOOGLE_DRIVE_CLIENT_ID",
+        "google_drive_client_secret": "GOOGLE_DRIVE_CLIENT_SECRET",
+        "google_drive_refresh_token": "GOOGLE_DRIVE_REFRESH_TOKEN",
+        "google_drive_folder_id": "GOOGLE_DRIVE_FOLDER_ID",
     }
     for cfg_key, env_name in env_fallbacks.items():
         if not str(result.get(cfg_key) or "").strip():

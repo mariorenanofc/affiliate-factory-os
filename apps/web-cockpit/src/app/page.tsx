@@ -67,6 +67,7 @@ import { ScriptPreviewModal } from "../components/ScriptPreviewModal";
 import { MonitoringDashboard } from "../components/MonitoringDashboard";
 import { StudioGallery } from "../components/StudioGallery";
 import { StudioWorkspaceModal } from "../components/StudioWorkspaceModal";
+import { VideoDownloaderPanel } from "../components/VideoDownloaderPanel";
 import { StoryDispatchModal } from "../components/StoryDispatchModal";
 import { TemplatesStudioSection } from "../components/TemplatesStudioSection";
 import { AutomationSection } from "../components/AutomationSection";
@@ -3404,6 +3405,11 @@ export default function AffiliateGuidedCockpit() {
                ========================================================= */}
             {station === "publish" && (
               <>
+                <VideoDownloaderPanel
+                  apiBase={API_BASE}
+                  nicheProfileId={selectedProfileId || 1}
+                  onNotify={showNotice}
+                />
                 <StudioGallery
                   creatives={creatives}
                   onSelectCreative={(job) => {
@@ -4240,6 +4246,86 @@ export default function AffiliateGuidedCockpit() {
                             })
                           }
                           placeholder="Identificador matt_tool"
+                          className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm disabled:opacity-70 disabled:cursor-not-allowed"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Google Drive OAuth Client ID (armazenamento de vídeos)
+                        </label>
+                        <input
+                          type={revealKeys ? "text" : "password"}
+                          autoComplete="off"
+                          disabled={!editingKeys}
+                          value={settingsForm.google_drive_client_id || ""}
+                          onChange={(e) =>
+                            setSettingsForm({
+                              ...settingsForm,
+                              google_drive_client_id: e.target.value,
+                            })
+                          }
+                          placeholder="xxx.apps.googleusercontent.com"
+                          className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm disabled:opacity-70 disabled:cursor-not-allowed"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Google Drive OAuth Client Secret
+                        </label>
+                        <input
+                          type={revealKeys ? "text" : "password"}
+                          autoComplete="off"
+                          disabled={!editingKeys}
+                          value={settingsForm.google_drive_client_secret || ""}
+                          onChange={(e) =>
+                            setSettingsForm({
+                              ...settingsForm,
+                              google_drive_client_secret: e.target.value,
+                            })
+                          }
+                          placeholder="GOCSPX-..."
+                          className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm disabled:opacity-70 disabled:cursor-not-allowed"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Google Drive Refresh Token
+                        </label>
+                        <input
+                          type={revealKeys ? "text" : "password"}
+                          autoComplete="off"
+                          disabled={!editingKeys}
+                          value={settingsForm.google_drive_refresh_token || ""}
+                          onChange={(e) =>
+                            setSettingsForm({
+                              ...settingsForm,
+                              google_drive_refresh_token: e.target.value,
+                            })
+                          }
+                          placeholder="1//0..."
+                          className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm disabled:opacity-70 disabled:cursor-not-allowed"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Google Drive Folder ID (opcional — cria AffiliateFactory_Videos se vazio)
+                        </label>
+                        <input
+                          type="text"
+                          autoComplete="off"
+                          disabled={!editingKeys}
+                          value={settingsForm.google_drive_folder_id || ""}
+                          onChange={(e) =>
+                            setSettingsForm({
+                              ...settingsForm,
+                              google_drive_folder_id: e.target.value,
+                            })
+                          }
+                          placeholder="Deixe vazio para criar automático"
                           className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm disabled:opacity-70 disabled:cursor-not-allowed"
                         />
                       </div>
