@@ -55,4 +55,4 @@ Write-Host "  $Url" -ForegroundColor Yellow
 Write-Host ""
 Write-Host "Proximos 2 passos:" -ForegroundColor Cyan
 Write-Host "  1. No Render (affiliate-factory-api -> Environment): adicione MEDIA_WORKER_URL=$Url"
-Write-Host "  2. Na Vercel (Environment Variables): adicione NEXT_PUBLIC_MEDIA_WORKER_URL=$Url e faca Redeploy"
+Write-Host "  2. Na Vercel (Environment Variables): adicione NEXT_MEDIA_WORKER_URL=$Url e faca Redeploy"

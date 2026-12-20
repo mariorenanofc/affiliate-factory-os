@@ -17,7 +17,7 @@ export const API_BASE = (
 ).replace(/\/+$/, "");
 
 export const MEDIA_WORKER_BASE = (
-  process.env.NEXT_PUBLIC_MEDIA_WORKER_URL || API_BASE
+  process.env.NEXT_MEDIA_WORKER_URL || API_BASE
 ).replace(/\/+$/, "");
 
 export function mediaUrl(path?: string): string {

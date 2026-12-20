@@ -11,6 +11,8 @@ const nextConfig: NextConfig = {
       process.env.NEXT_PUBLIC_API_BASE ||
       process.env.NEXT_PUBLIC_API_URL ||
       "http://localhost:8000",
+    NEXT_MEDIA_WORKER_URL:
+      process.env.NEXT_MEDIA_WORKER_URL || "",
   },
 };
 
