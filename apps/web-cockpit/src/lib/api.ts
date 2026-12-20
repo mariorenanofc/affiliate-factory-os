@@ -16,13 +16,18 @@ export const API_BASE = (
   "http://localhost:8000"
 ).replace(/\/+$/, "");
 
+export const MEDIA_WORKER_BASE = (
+  process.env.NEXT_PUBLIC_MEDIA_WORKER_URL || API_BASE
+).replace(/\/+$/, "");
+
 export function mediaUrl(path?: string): string {
   if (!path) return "";
   if (path.startsWith("http://") || path.startsWith("https://")) {
     return urlSegura(path);
   }
   const cleanRel = path.startsWith("/") ? path : `/${path}`;
-  return `${API_BASE}${cleanRel}`;
+  const base = cleanRel.startsWith("/api/media/gdrive/") ? MEDIA_WORKER_BASE : API_BASE;
+  return `${base}${cleanRel}`;
 }
 
 interface ErrorPayload {
@@ -32,14 +37,15 @@ interface ErrorPayload {
 export async function apiFetch<T>(
   endpoint: string,
   options?: RequestInit,
-  timeoutMs = 25000
+  timeoutMs = 25000,
+  baseUrl = API_BASE
 ): Promise<T> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${endpoint}`, {
+    res = await fetch(`${baseUrl}${endpoint}`, {
       ...options,
       signal: controller.signal,
       headers: {
@@ -72,4 +78,12 @@ export async function apiFetch<T>(
     throw new Error(detail);
   }
   return (await res.json()) as T;
+}
+
+export function mediaWorkerFetch<T>(
+  endpoint: string,
+  options?: RequestInit,
+  timeoutMs = 120000
+): Promise<T> {
+  return apiFetch<T>(endpoint, options, timeoutMs, MEDIA_WORKER_BASE);
 }

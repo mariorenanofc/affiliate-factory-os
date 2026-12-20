@@ -94,6 +94,47 @@ app = FastAPI(
 )
 
 
+@app.middleware("http")
+async def _forward_heavy_media_to_worker(request: Request, call_next: Any) -> Response:
+    worker_url = str(os.environ.get("MEDIA_WORKER_URL") or "").strip().rstrip("/")
+    if not worker_url:
+        return await call_next(request)
+    path = request.url.path
+    is_heavy = (
+        (request.method == "POST" and path == "/api/videos/download-url")
+        or (request.method == "POST" and path == "/api/creatives/remix-viral")
+        or (request.method == "POST" and path.startswith("/api/creatives/") and path.endswith("/attach-video"))
+        or (request.method == "GET" and path.startswith("/api/media/gdrive/"))
+        or (request.method == "GET" and path.startswith("/api/creatives/progress/"))
+    )
+    if not is_heavy:
+        return await call_next(request)
+    if worker_url.startswith("http") and request.url.hostname and request.url.hostname in worker_url:
+        return await call_next(request)
+
+    import httpx
+
+    target = f"{worker_url}{path}"
+    if request.url.query:
+        target = f"{target}?{request.url.query}"
+    fwd_headers = {}
+    if request.headers.get("content-type"):
+        fwd_headers["content-type"] = request.headers["content-type"]
+    if request.headers.get("x-mcp-token"):
+        fwd_headers["x-mcp-token"] = request.headers["x-mcp-token"]
+    body = await request.body() if request.method in ("POST", "PUT", "PATCH") else None
+    try:
+        async with httpx.AsyncClient(timeout=240.0, follow_redirects=True) as client_http:
+            resp = await client_http.request(request.method, target, content=body, headers=fwd_headers)
+        return Response(
+            content=resp.content,
+            status_code=resp.status_code,
+            media_type=resp.headers.get("content-type", "application/json").split(";")[0].strip(),
+        )
+    except Exception as err:
+        return JSONResponse(status_code=502, content={"detail": f"Media Worker indisponível: {err}"})
+
+
 _scheduler_task: Optional[asyncio.Task[Any]] = None
 
 

@@ -18,6 +18,7 @@ interface VideoAsset {
 
 interface VideoDownloaderPanelProps {
   apiBase: string;
+  mediaBase?: string;
   nicheProfileId: number;
   onNotify: (msg: string) => void;
 }
@@ -29,9 +30,11 @@ function formatMb(bytes: number): string {
 
 export function VideoDownloaderPanel({
   apiBase,
+  mediaBase,
   nicheProfileId,
   onNotify,
 }: VideoDownloaderPanelProps) {
+  const workerBase = mediaBase || apiBase;
   const [url, setUrl] = useState("");
   const [compress916, setCompress916] = useState(true);
   const [remixMirror, setRemixMirror] = useState(false);
@@ -65,7 +68,7 @@ export function VideoDownloaderPanel({
     }
     setLoading(true);
     try {
-      const res = await fetch(`${apiBase}/api/videos/download-url`, {
+      const res = await fetch(`${workerBase}/api/videos/download-url`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -98,7 +101,7 @@ export function VideoDownloaderPanel({
 
   async function handleDelete(id: number) {
     try {
-      const res = await fetch(`${apiBase}/api/videos/assets/${id}`, { method: "DELETE" });
+      const res = await fetch(`${workerBase}/api/videos/assets/${id}`, { method: "DELETE" });
       if (res.ok) {
         setAssets((prev) => prev.filter((a) => a.id !== id));
         if (previewId === id) setPreviewId(null);
@@ -180,7 +183,7 @@ export function VideoDownloaderPanel({
           {assets.map((asset) => {
             const fullUrl = asset.playback_url.startsWith("http")
               ? asset.playback_url
-              : `${apiBase}${asset.playback_url}`;
+              : `${asset.playback_url.startsWith("/api/media/gdrive/") ? workerBase : apiBase}${asset.playback_url}`;
             return (
               <div
                 key={asset.id}

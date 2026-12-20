@@ -43,7 +43,7 @@ import {
   Video,
   X,
 } from "lucide-react";
-import { apiFetch, mediaUrl, API_BASE } from "../lib/api";
+import { apiFetch, mediaUrl, API_BASE, MEDIA_WORKER_BASE, mediaWorkerFetch } from "../lib/api";
 import {
   extrairMensagemErro,
   formatarDataPTBR,
@@ -845,7 +845,7 @@ export default function AffiliateGuidedCockpit() {
   const handleCreateVariation = async (jobId: number) => {
     setCreatingVariation(true);
     try {
-      const created = await apiFetch<CreativeJob>(
+      const created = await mediaWorkerFetch<CreativeJob>(
         `/api/creatives/${jobId}/variation`,
         {
           method: "POST",
@@ -879,7 +879,7 @@ export default function AffiliateGuidedCockpit() {
       for (let i = 0; i < queue.length; i++) {
         const prod = queue[i];
         setBatchStatusLabel(`Gerando lote ${i + 1}/${queue.length}: ${prod.title.slice(0, 26)}...`);
-        const created = await apiFetch<CreativeJob>(
+        const created = await mediaWorkerFetch<CreativeJob>(
           "/api/creatives/generate",
           {
             method: "POST",
@@ -962,7 +962,8 @@ export default function AffiliateGuidedCockpit() {
     const shouldRender = options?.renderVideo ?? true;
     setGeneratingProductId(prod.id);
     try {
-      const createdJob = await apiFetch<CreativeJob>(
+      const runGenerate = shouldRender ? mediaWorkerFetch : apiFetch;
+      const createdJob = await runGenerate<CreativeJob>(
         "/api/creatives/generate",
         {
           method: "POST",
@@ -1264,7 +1265,7 @@ export default function AffiliateGuidedCockpit() {
         filesArr.slice(0, 6).forEach((f) => form.append("files", f));
       }
       const res = await fetch(
-        `${API_BASE}/api/creatives/${jobId}/attach-video`,
+        `${MEDIA_WORKER_BASE}/api/creatives/${jobId}/attach-video`,
         {
           method: "POST",
           body: form,
@@ -1361,7 +1362,7 @@ export default function AffiliateGuidedCockpit() {
     const pollId = window.setInterval(async () => {
       try {
         const pRes = await fetch(
-          `${API_BASE}/api/creatives/progress/${progressId}`
+          `${MEDIA_WORKER_BASE}/api/creatives/progress/${progressId}`
         );
         if (pRes.ok) {
           const pData = (await pRes.json()) as {
@@ -1389,7 +1390,7 @@ export default function AffiliateGuidedCockpit() {
       } else {
         form.append("video_url", cleanUrl);
       }
-      const res = await fetch(`${API_BASE}/api/creatives/remix-viral`, {
+      const res = await fetch(`${MEDIA_WORKER_BASE}/api/creatives/remix-viral`, {
         method: "POST",
         body: form,
         signal: controller.signal,
@@ -2095,7 +2096,7 @@ export default function AffiliateGuidedCockpit() {
                                     });
                                     setProducts((prev) => [prod!, ...prev]);
                                   }
-                                  const created = await apiFetch<CreativeJob>(
+                                  const created = await mediaWorkerFetch<CreativeJob>(
                                     "/api/creatives/generate",
                                     {
                                       method: "POST",
@@ -2181,7 +2182,7 @@ export default function AffiliateGuidedCockpit() {
                                     fd.append("video_url", rv.video_url);
                                     const ctrl = new AbortController();
                                     const tmr = window.setTimeout(() => ctrl.abort(), 360000);
-                                    const resp = await fetch(`${API_BASE}/api/creatives/remix-viral`, {
+                                    const resp = await fetch(`${MEDIA_WORKER_BASE}/api/creatives/remix-viral`, {
                                       method: "POST",
                                       body: fd,
                                       signal: ctrl.signal,
@@ -3407,6 +3408,7 @@ export default function AffiliateGuidedCockpit() {
               <>
                 <VideoDownloaderPanel
                   apiBase={API_BASE}
+                  mediaBase={MEDIA_WORKER_BASE}
                   nicheProfileId={selectedProfileId || 1}
                   onNotify={showNotice}
                 />
