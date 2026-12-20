@@ -1868,6 +1868,7 @@ async def list_scheduled_dispatches(
     profile_id: int = Query(default=1),
     due_only: bool = Query(default=False),
 ) -> Dict[str, Any]:
+    from app.services.dispatch_groups_service import expire_stale_dispatches
     from app.services.scheduler_service import (
         auto_heal_whatsapp_queue_async,
         enrich_dispatch_item,
@@ -1878,7 +1879,9 @@ async def list_scheduled_dispatches(
     conn = get_conn()
     _restore_expired_flash_sales(conn)
     release_expired_locks(conn)
-    await auto_heal_whatsapp_queue_async(conn, get_all_settings())
+    expire_stale_dispatches(conn)
+    cfg = get_all_settings()
+    await auto_heal_whatsapp_queue_async(conn, cfg)
     rows = conn.execute(
         "SELECT * FROM scheduled_dispatches WHERE profile_id = ? ORDER BY id DESC LIMIT 150",
         (profile_id,),
@@ -1888,7 +1891,7 @@ async def list_scheduled_dispatches(
 
     all_items = [enrich_dispatch_item(row_to_dict(r)) for r in rows if r is not None]
     upcoming = [
-        i for i in all_items if i.get("status") in ("pending", "sending", "failed")
+        i for i in all_items if i.get("status") in ("pending", "pending_approval", "sending", "failed")
     ]
     upcoming.sort(key=lambda x: (str(x.get("scheduled_for_utc") or ""), int(x.get("id") or 0)))
     if due_only:
@@ -1896,12 +1899,17 @@ async def list_scheduled_dispatches(
             i for i in upcoming if i.get("status") == "pending" and i.get("is_due")
         ]
 
-    sent_history = [i for i in all_items if i.get("status") == "sent"]
+    sent_history = [i for i in all_items if i.get("status") in ("sent", "expired")]
     sent_history.sort(
         key=lambda x: (str(x.get("sent_at") or x.get("created_at") or ""), int(x.get("id") or 0)),
         reverse=True,
     )
-    return {"upcoming": upcoming, "sent": sent_history, "antiban": antiban}
+    return {
+        "upcoming": upcoming,
+        "sent": sent_history,
+        "antiban": antiban,
+        "kill_switch": str(cfg.get("automation_kill_switch") or "0") == "1",
+    }
 
 
 @app.post("/api/scheduler")
@@ -2011,7 +2019,15 @@ def claim_scheduled_dispatch(
     allow_no_image = bool(body.get("allow_no_image", False))
 
     conn = get_conn()
+    if str(get_all_settings().get("automation_kill_switch") or "0") == "1":
+        conn.close()
+        raise HTTPException(
+            status_code=503,
+            detail="Kill Switch Global ativo: todos os disparos estão pausados.",
+        )
     release_expired_locks(conn)
+    from app.services.dispatch_groups_service import expire_stale_dispatches, get_group_daily_stats, serialize_dispatch_group
+    expire_stale_dispatches(conn)
     row = conn.execute("SELECT * FROM scheduled_dispatches WHERE id = ?", (dispatch_id,)).fetchone()
     if not row:
         conn.close()
@@ -2022,6 +2038,26 @@ def claim_scheduled_dispatch(
     if current_status == "sent":
         conn.close()
         raise HTTPException(status_code=409, detail="Este item já foi enviado anteriormente.")
+    if current_status == "expired":
+        conn.close()
+        raise HTTPException(status_code=410, detail="Item expirou por TTL antes do disparo.")
+    if current_status == "pending_approval":
+        conn.close()
+        raise HTTPException(status_code=409, detail="Item aguardando aprovação manual antes do disparo.")
+    if item.get("dispatch_group_id"):
+        g_row = conn.execute("SELECT * FROM dispatch_groups WHERE id = ?", (item["dispatch_group_id"],)).fetchone()
+        if g_row:
+            grp = serialize_dispatch_group(g_row)
+            if not grp["enabled"]:
+                conn.close()
+                raise HTTPException(status_code=409, detail=f"Grupo de disparo '{grp['name']}' está pausado.")
+            stats = get_group_daily_stats(conn, grp)
+            if stats["remaining_today"] <= 0:
+                conn.close()
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"Limite diário do grupo '{grp['name']}' atingido ({stats['sent_today']}/{stats['daily_limit']}).",
+                )
 
     utc_now = now_utc()
     if item.get("channel") == "whatsapp_queue":
@@ -2262,6 +2298,370 @@ def fail_scheduled_dispatch(
     updated = conn.execute("SELECT * FROM scheduled_dispatches WHERE id = ?", (dispatch_id,)).fetchone()
     conn.close()
     return {"ok": True, "id": dispatch_id, "status": next_status, "item": enrich_dispatch_item(row_to_dict(updated))}
+
+
+@app.post("/api/scheduler/batch-action")
+def batch_scheduler_action(payload: Dict[str, Any]) -> Dict[str, Any]:
+    from app.services.scheduler_service import _append_audit_entry
+
+    action = str(payload.get("action") or "").strip().lower()
+    ids = [int(i) for i in (payload.get("ids") or []) if str(i).isdigit()]
+    if action not in ("approve", "remove") or not ids:
+        raise HTTPException(status_code=400, detail="Informe action ('approve'|'remove') e lista de ids.")
+
+    conn = get_conn()
+    affected = 0
+    for did in ids:
+        row = conn.execute("SELECT id, status, audit_log_json FROM scheduled_dispatches WHERE id = ?", (did,)).fetchone()
+        if not row:
+            continue
+        if action == "approve" and row["status"] == "pending_approval":
+            audit = _append_audit_entry(row["audit_log_json"], "pending_approval", "pending", origin="panel", reason="Aprovado em lote")
+            conn.execute("UPDATE scheduled_dispatches SET status = 'pending', audit_log_json = ? WHERE id = ?", (audit, did))
+            affected += 1
+        elif action == "remove" and row["status"] in ("pending", "pending_approval", "failed", "expired"):
+            conn.execute("DELETE FROM scheduled_dispatches WHERE id = ?", (did,))
+            affected += 1
+    conn.commit()
+    conn.close()
+    return {"ok": True, "action": action, "affected": affected}
+
+
+@app.post("/api/automation/kill-switch")
+def toggle_automation_kill_switch(payload: Dict[str, Any]) -> Dict[str, Any]:
+    enabled = bool(payload.get("enabled", False))
+    update_settings({"automation_kill_switch": "1" if enabled else "0"})
+    return {"ok": True, "kill_switch": enabled}
+
+
+@app.get("/api/dispatch-groups")
+def list_dispatch_groups(profile_id: int = Query(default=1)) -> Dict[str, Any]:
+    from app.services.dispatch_groups_service import (
+        ALLOWED_TEMPLATE_VARS,
+        DISPATCH_PRESETS,
+        expire_stale_dispatches,
+        serialize_dispatch_group,
+    )
+
+    conn = get_conn()
+    expire_stale_dispatches(conn)
+    rows = conn.execute(
+        "SELECT * FROM dispatch_groups WHERE profile_id = ? ORDER BY id DESC",
+        (profile_id,),
+    ).fetchall()
+    items = [serialize_dispatch_group(r, conn) for r in rows]
+    conn.close()
+    cfg = get_all_settings()
+    return {
+        "items": items,
+        "presets": DISPATCH_PRESETS,
+        "allowed_template_vars": list(ALLOWED_TEMPLATE_VARS),
+        "kill_switch": str(cfg.get("automation_kill_switch") or "0") == "1",
+    }
+
+
+@app.post("/api/dispatch-groups")
+def create_dispatch_group(payload: Dict[str, Any]) -> Dict[str, Any]:
+    from app.services.dispatch_groups_service import (
+        DEFAULT_DISPATCH_TEMPLATE,
+        DISPATCH_PRESETS,
+        serialize_dispatch_group,
+        validate_template,
+    )
+
+    preset_key = str(payload.get("preset_key") or "vip_safe").strip()
+    base = dict(DISPATCH_PRESETS.get(preset_key, DISPATCH_PRESETS["vip_safe"]))
+    name = sanitizar_texto_livre(str(payload.get("name") or base["name"]), 120)
+    target_group = sanitizar_texto_livre(str(payload.get("target_group") or base["target_group"]), 120)
+    if not name or not target_group:
+        raise HTTPException(status_code=400, detail="Informe o nome e o grupo alvo do WhatsApp.")
+
+    min_interval = max(30, int(payload.get("min_interval_minutes") or base["min_interval_minutes"]))
+    daily_limit = max(1, min(50, int(payload.get("daily_limit") or base["daily_limit"])))
+    queue_ttl_hours = max(1, min(72, int(payload.get("queue_ttl_hours") or base["queue_ttl_hours"])))
+    dedupe_days = max(1, min(30, int(payload.get("dedupe_days") or base["dedupe_days"])))
+    approval_mode = "auto" if payload.get("approval_mode") == "auto" else "manual"
+    raw_tpl = str(payload.get("template") or base.get("template") or DEFAULT_DISPATCH_TEMPLATE)
+    try:
+        tpl = validate_template(raw_tpl)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+
+    now = utc_now_iso()
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO dispatch_groups (
+            profile_id, name, preset_key, target_group, channel, enabled,
+            min_discount_pct, price_min, price_max, min_sales,
+            keywords_required_json, keywords_blocked_json, stores_json,
+            daily_limit, window_start, window_end, min_interval_minutes,
+            template, approval_mode, queue_ttl_hours, dedupe_days, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'whatsapp_queue', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            int(payload.get("profile_id") or 1),
+            name,
+            preset_key,
+            target_group,
+            1 if payload.get("enabled", True) else 0,
+            float(payload.get("min_discount_pct") if payload.get("min_discount_pct") is not None else base["min_discount_pct"]),
+            float(payload.get("price_min") if payload.get("price_min") is not None else base["price_min"]),
+            float(payload.get("price_max") if payload.get("price_max") is not None else base["price_max"]),
+            int(payload.get("min_sales") if payload.get("min_sales") is not None else base["min_sales"]),
+            json.dumps(payload.get("keywords_required") if payload.get("keywords_required") is not None else base["keywords_required"], ensure_ascii=False),
+            json.dumps(payload.get("keywords_blocked") if payload.get("keywords_blocked") is not None else base["keywords_blocked"], ensure_ascii=False),
+            json.dumps(payload.get("stores") if payload.get("stores") is not None else base["stores"], ensure_ascii=False),
+            daily_limit,
+            str(payload.get("window_start") or base["window_start"])[:5],
+            str(payload.get("window_end") or base["window_end"])[:5],
+            min_interval,
+            tpl,
+            approval_mode,
+            queue_ttl_hours,
+            dedupe_days,
+            now,
+            now,
+        ),
+    )
+    gid = cur.lastrowid
+    conn.commit()
+    row = conn.execute("SELECT * FROM dispatch_groups WHERE id = ?", (gid,)).fetchone()
+    out = serialize_dispatch_group(row, conn)
+    conn.close()
+    return {"ok": True, "item": out}
+
+
+@app.put("/api/dispatch-groups/{group_id}")
+def update_dispatch_group(group_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
+    from app.services.dispatch_groups_service import serialize_dispatch_group, validate_template
+
+    conn = get_conn()
+    existing_row = conn.execute("SELECT * FROM dispatch_groups WHERE id = ?", (group_id,)).fetchone()
+    if not existing_row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Grupo de disparo não encontrado.")
+    existing = serialize_dispatch_group(existing_row)
+
+    min_interval = max(30, int(payload.get("min_interval_minutes") or existing["min_interval_minutes"]))
+    daily_limit = max(1, min(50, int(payload.get("daily_limit") or existing["daily_limit"])))
+    queue_ttl_hours = max(1, min(72, int(payload.get("queue_ttl_hours") or existing["queue_ttl_hours"])))
+    dedupe_days = max(1, min(30, int(payload.get("dedupe_days") or existing["dedupe_days"])))
+    approval_mode = "auto" if (payload.get("approval_mode") or existing["approval_mode"]) == "auto" else "manual"
+    raw_tpl = str(payload.get("template") if payload.get("template") is not None else existing["template"])
+    try:
+        tpl = validate_template(raw_tpl)
+    except ValueError as err:
+        conn.close()
+        raise HTTPException(status_code=400, detail=str(err))
+
+    conn.execute(
+        """
+        UPDATE dispatch_groups
+        SET name = ?, preset_key = ?, target_group = ?, enabled = ?,
+            min_discount_pct = ?, price_min = ?, price_max = ?, min_sales = ?,
+            keywords_required_json = ?, keywords_blocked_json = ?, stores_json = ?,
+            daily_limit = ?, window_start = ?, window_end = ?, min_interval_minutes = ?,
+            template = ?, approval_mode = ?, queue_ttl_hours = ?, dedupe_days = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (
+            sanitizar_texto_livre(str(payload.get("name") or existing["name"]), 120),
+            str(payload.get("preset_key") or existing["preset_key"]),
+            sanitizar_texto_livre(str(payload.get("target_group") or existing["target_group"]), 120),
+            1 if payload.get("enabled", existing["enabled"]) else 0,
+            float(payload.get("min_discount_pct") if payload.get("min_discount_pct") is not None else existing["min_discount_pct"]),
+            float(payload.get("price_min") if payload.get("price_min") is not None else existing["price_min"]),
+            float(payload.get("price_max") if payload.get("price_max") is not None else existing["price_max"]),
+            int(payload.get("min_sales") if payload.get("min_sales") is not None else existing["min_sales"]),
+            json.dumps(payload.get("keywords_required") if payload.get("keywords_required") is not None else existing["keywords_required"], ensure_ascii=False),
+            json.dumps(payload.get("keywords_blocked") if payload.get("keywords_blocked") is not None else existing["keywords_blocked"], ensure_ascii=False),
+            json.dumps(payload.get("stores") if payload.get("stores") is not None else existing["stores"], ensure_ascii=False),
+            daily_limit,
+            str(payload.get("window_start") or existing["window_start"])[:5],
+            str(payload.get("window_end") or existing["window_end"])[:5],
+            min_interval,
+            tpl,
+            approval_mode,
+            queue_ttl_hours,
+            dedupe_days,
+            utc_now_iso(),
+            group_id,
+        ),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM dispatch_groups WHERE id = ?", (group_id,)).fetchone()
+    out = serialize_dispatch_group(row, conn)
+    conn.close()
+    return {"ok": True, "item": out}
+
+
+@app.post("/api/dispatch-groups/{group_id}/toggle")
+def toggle_dispatch_group(group_id: int) -> Dict[str, Any]:
+    from app.services.dispatch_groups_service import serialize_dispatch_group
+
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM dispatch_groups WHERE id = ?", (group_id,)).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Grupo não encontrado.")
+    new_val = 0 if int(row["enabled"] or 0) == 1 else 1
+    conn.execute("UPDATE dispatch_groups SET enabled = ?, updated_at = ? WHERE id = ?", (new_val, utc_now_iso(), group_id))
+    conn.commit()
+    updated = conn.execute("SELECT * FROM dispatch_groups WHERE id = ?", (group_id,)).fetchone()
+    out = serialize_dispatch_group(updated, conn)
+    conn.close()
+    return {"ok": True, "item": out}
+
+
+@app.post("/api/dispatch-groups/{group_id}/clear-queue")
+def clear_dispatch_group_queue(group_id: int) -> Dict[str, Any]:
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        "DELETE FROM scheduled_dispatches WHERE dispatch_group_id = ? AND status IN ('pending', 'pending_approval', 'failed')",
+        (group_id,),
+    )
+    removed = cur.rowcount
+    conn.commit()
+    conn.close()
+    return {"ok": True, "removed": removed}
+
+
+@app.delete("/api/dispatch-groups/{group_id}")
+def delete_dispatch_group(group_id: int) -> Dict[str, Any]:
+    conn = get_conn()
+    conn.execute("DELETE FROM dispatch_groups WHERE id = ?", (group_id,))
+    conn.commit()
+    conn.close()
+    return {"ok": True, "id": group_id}
+
+
+@app.post("/api/dispatch-groups/preview-template")
+def preview_dispatch_group_template(payload: Dict[str, Any]) -> Dict[str, Any]:
+    from app.services.dispatch_groups_service import DEFAULT_DISPATCH_TEMPLATE, render_dispatch_template
+
+    tpl = str(payload.get("template") or DEFAULT_DISPATCH_TEMPLATE)
+    conn = get_conn()
+    prod_row = conn.execute(
+        "SELECT * FROM products WHERE affiliate_url != '' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    if not prod_row:
+        prod_row = conn.execute(
+            "SELECT title, price, original_price as normal_price, discount_pct, product_url as affiliate_url, store_key as platform FROM catalog_offers LIMIT 1"
+        ).fetchone()
+    conn.close()
+
+    sample = row_to_dict(prod_row) if prod_row else {
+        "title": "Kit Organizador Hermético Cozinha 10 Potes",
+        "price": 59.90,
+        "normal_price": 89.90,
+        "discount_pct": 33,
+        "platform": "shopee",
+        "affiliate_url": "https://s.shopee.com.br/exemplo",
+    }
+    try:
+        rendered = render_dispatch_template(tpl, sample)
+        return {"ok": True, "preview": rendered, "product_title": sample.get("title")}
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+
+
+@app.post("/api/dispatch-groups/{group_id}/trigger-now")
+def trigger_dispatch_group_now(group_id: int) -> Dict[str, Any]:
+    from datetime import timedelta
+    from app.services.dispatch_groups_service import (
+        expire_stale_dispatches,
+        get_group_daily_stats,
+        offer_matches_group,
+        render_dispatch_template,
+        serialize_dispatch_group,
+    )
+    from app.services.scheduler_service import (
+        _append_audit_entry,
+        build_dispatch_idempotency_key,
+        format_utc_iso,
+        get_whatsapp_antiban_status,
+        now_utc,
+    )
+
+    conn = get_conn()
+    if str(get_all_settings().get("automation_kill_switch") or "0") == "1":
+        conn.close()
+        raise HTTPException(status_code=503, detail="Kill Switch Global ativo: disparos pausados.")
+
+    expire_stale_dispatches(conn)
+    row = conn.execute("SELECT * FROM dispatch_groups WHERE id = ?", (group_id,)).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Grupo não encontrado.")
+    grp = serialize_dispatch_group(row, conn)
+    if not grp["enabled"]:
+        conn.close()
+        raise HTTPException(status_code=409, detail="Grupo está pausado.")
+    if grp["stats"]["remaining_today"] <= 0:
+        conn.close()
+        raise HTTPException(status_code=429, detail=f"Limite diário atingido ({grp['stats']['sent_today']}/{grp['daily_limit']}).")
+
+    antiban = get_whatsapp_antiban_status(conn, min_interval_min=max(30, int(grp["min_interval_minutes"])))
+    if not antiban["in_window"]:
+        conn.close()
+        raise HTTPException(status_code=429, detail="Fora da janela segura (08:00–22:00 BRT).")
+    if not antiban["cooldown_ok"]:
+        conn.close()
+        raise HTTPException(
+            status_code=429,
+            detail=f"Proteção Anti-Ban: aguarde {antiban['wait_minutes']} min antes de novo disparo.",
+        )
+
+    candidates = [row_to_dict(r) for r in conn.execute("SELECT * FROM products WHERE affiliate_url != '' AND image_url != '' ORDER BY id DESC LIMIT 40").fetchall()]
+    chosen = next((c for c in candidates if c and offer_matches_group(c, grp)[0]), None)
+    if not chosen:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Nenhum produto com foto e link oficial passou nos filtros deste grupo.")
+
+    text = render_dispatch_template(grp["template"], chosen)
+    utc_now = now_utc()
+    sched_iso = format_utc_iso(utc_now)
+    exp_iso = format_utc_iso(utc_now + timedelta(hours=int(grp["queue_ttl_hours"] or 12)))
+    idem_key = build_dispatch_idempotency_key("whatsapp_queue", sched_iso, text)
+    status = "pending_approval" if grp["approval_mode"] == "manual" else "pending"
+    audit = _append_audit_entry("[]", "new", status, origin="dispatch_group", reason=f"Disparo manual do grupo '{grp['name']}'")
+
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO scheduled_dispatches (
+            profile_id, product_id, dispatch_group_id, channel, target_group, origin, store_key,
+            payload_text, media_url, scheduled_for, expires_at, status, idempotency_key, audit_log_json, created_at
+        ) VALUES (?, ?, ?, 'whatsapp_queue', ?, 'dispatch_group', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            grp["profile_id"],
+            chosen["id"],
+            group_id,
+            grp["target_group"],
+            chosen.get("platform") or "shopee",
+            text,
+            chosen["image_url"],
+            sched_iso,
+            exp_iso,
+            status,
+            idem_key,
+            audit,
+            sched_iso,
+        ),
+    )
+    did = cur.lastrowid
+    conn.commit()
+    conn.close()
+    return {
+        "ok": True,
+        "dispatch_id": did,
+        "status": status,
+        "message": "Item criado aguardando sua aprovação." if status == "pending_approval" else "Item enfileirado para disparo imediato!",
+    }
 
 
 @app.post("/api/products/{product_id}/mark-whatsapp-sent")

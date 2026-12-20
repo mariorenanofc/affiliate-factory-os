@@ -465,7 +465,7 @@ export interface ScheduledDispatch {
   payload_text: string;
   media_url: string;
   scheduled_for: string;
-  status: "pending" | "sent" | "failed" | "cancelled";
+  status: "pending" | "pending_approval" | "sending" | "sent" | "failed" | "expired" | "cancelled";
   sent_at: string;
   error_message: string;
   created_at: string;

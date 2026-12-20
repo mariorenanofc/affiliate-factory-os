@@ -15,6 +15,7 @@ import {
   Send,
   Sparkles,
   Trash2,
+  Zap,
 } from "lucide-react";
 import type {
   AutopilotRoutine,
@@ -29,6 +30,7 @@ import {
 } from "../lib/sanitization";
 import { DotMatrixLoader } from "./DotMatrixLoader";
 import { ConnectAiMcpCard } from "./ConnectAiMcpCard";
+import { DispatchGroupsPanel } from "./DispatchGroupsPanel";
 import { ActionTooltip, PaginationBar, SectionCard } from "./ui/UiPrimitives";
 
 interface AutomationSectionProps {
@@ -48,8 +50,9 @@ interface MonitoringRuleItem {
 
 export function AutomationSection({ products, onNotify }: AutomationSectionProps) {
   const [subTab, setSubTab] = useState<
-    "queue" | "autopilot" | "monitoring" | "telegram" | "connect"
-  >("queue");
+    "groups" | "queue" | "autopilot" | "monitoring" | "telegram" | "connect"
+  >("groups");
+  const [selectedQueueIds, setSelectedQueueIds] = useState<number[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [busy, setBusy] = useState<boolean>(false);
 
@@ -382,6 +385,11 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
         {(
           [
             {
+              id: "groups",
+              label: "Grupos de Disparo",
+              icon: Zap,
+            },
+            {
               id: "queue",
               label: `Fila de Envios (${upcoming.length})`,
               icon: CalendarClock,
@@ -427,6 +435,14 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
           );
         })}
       </div>
+
+      {/* ABA 0: GRUPOS DE DISPARO (FASE 1) */}
+      {subTab === "groups" && (
+        <DispatchGroupsPanel
+          onNotify={onNotify}
+          onQueueChanged={() => void loadAll()}
+        />
+      )}
 
       {/* ABA 1: FILA DE ENVIOS */}
       {subTab === "queue" && (
@@ -527,8 +543,44 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
             </div>
 
             <div className="space-y-2">
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-commerce-orange">
-                PRÓXIMOS (em ordem de saída)
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11px] font-extrabold uppercase tracking-wider text-commerce-orange">
+                  PRÓXIMOS (em ordem de saída)
+                </div>
+                {selectedQueueIds.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiFetch("/api/scheduler/batch-action", {
+                          method: "POST",
+                          body: JSON.stringify({ action: "approve", ids: selectedQueueIds }),
+                        });
+                        setSelectedQueueIds([]);
+                        onNotify("Itens selecionados aprovados para disparo!");
+                        await loadAll();
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      Aprovar ({selectedQueueIds.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiFetch("/api/scheduler/batch-action", {
+                          method: "POST",
+                          body: JSON.stringify({ action: "remove", ids: selectedQueueIds }),
+                        });
+                        setSelectedQueueIds([]);
+                        onNotify("Itens removidos da fila.");
+                        await loadAll();
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      Remover ({selectedQueueIds.length})
+                    </button>
+                  </div>
+                )}
               </div>
               {upcoming.filter(filterFn).length === 0 ? (
                 <p className="text-xs text-slate-500 py-2">Nenhum envio pendente.</p>
@@ -538,15 +590,37 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
                     key={d.id}
                     className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 flex items-start justify-between gap-3"
                   >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex items-center gap-2 text-[10px] font-bold text-slate-500">
-                        <Clock className="w-3 h-3 text-commerce-orange" />
-                        <span>{formatarDataPTBR(d.scheduled_for)}</span>
-                        <span className="uppercase">{d.channel}</span>
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={selectedQueueIds.includes(d.id)}
+                        onChange={(e) =>
+                          setSelectedQueueIds((prev) =>
+                            e.target.checked ? [...prev, d.id] : prev.filter((x) => x !== d.id)
+                          )
+                        }
+                        className="mt-1"
+                      />
+                      {d.media_url && (
+                        <img
+                          src={d.media_url}
+                          alt=""
+                          className="w-10 h-10 rounded-lg object-cover border border-slate-300 dark:border-slate-700 shrink-0"
+                        />
+                      )}
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-[10px] font-bold text-slate-500">
+                          <Clock className="w-3 h-3 text-commerce-orange" />
+                          <span>{formatarDataPTBR(d.scheduled_for)}</span>
+                          <span className="uppercase">{d.channel}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[9px] uppercase">
+                            {d.status === "pending_approval" ? "Aguardando Aprovação" : d.status}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-800 dark:text-slate-200 line-clamp-2">
+                          {d.payload_text}
+                        </p>
                       </div>
-                      <p className="text-xs text-slate-800 dark:text-slate-200 line-clamp-2">
-                        {d.payload_text}
-                      </p>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
@@ -596,7 +670,13 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
                             d.status === "sent" ? "text-emerald-600" : "text-rose-600"
                           }`}
                         />
-                        <span>{d.status === "sent" ? "Enviado" : "Falhou"}</span>
+                        <span>
+                          {d.status === "sent"
+                            ? "Enviado"
+                            : d.status === "expired"
+                            ? "Expirado (TTL)"
+                            : "Falhou"}
+                        </span>
                         <span className="text-slate-500">
                           {formatarDataPTBR(d.sent_at || d.created_at)}
                         </span>

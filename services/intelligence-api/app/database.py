@@ -473,6 +473,33 @@ def init_db() -> None:
             created_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS dispatch_groups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            profile_id INTEGER NOT NULL DEFAULT 1,
+            name TEXT NOT NULL,
+            preset_key TEXT NOT NULL DEFAULT 'vip_safe',
+            target_group TEXT NOT NULL DEFAULT 'Achadinhos & Ofertas VIP',
+            channel TEXT NOT NULL DEFAULT 'whatsapp_queue',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            min_discount_pct REAL NOT NULL DEFAULT 15.0,
+            price_min REAL NOT NULL DEFAULT 0.0,
+            price_max REAL NOT NULL DEFAULT 150.0,
+            min_sales INTEGER NOT NULL DEFAULT 0,
+            keywords_required_json TEXT NOT NULL DEFAULT '[]',
+            keywords_blocked_json TEXT NOT NULL DEFAULT '["ebook","digital","curso"]',
+            stores_json TEXT NOT NULL DEFAULT '["shopee"]',
+            daily_limit INTEGER NOT NULL DEFAULT 6,
+            window_start TEXT NOT NULL DEFAULT '08:00',
+            window_end TEXT NOT NULL DEFAULT '22:00',
+            min_interval_minutes INTEGER NOT NULL DEFAULT 45,
+            template TEXT NOT NULL DEFAULT '',
+            approval_mode TEXT NOT NULL DEFAULT 'manual',
+            queue_ttl_hours INTEGER NOT NULL DEFAULT 12,
+            dedupe_days INTEGER NOT NULL DEFAULT 7,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS autopilot_routines (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             profile_id INTEGER NOT NULL DEFAULT 1,
@@ -559,6 +586,8 @@ def init_db() -> None:
     for tbl_col in (
         ("video_assets", "is_third_party INTEGER NOT NULL DEFAULT 1"),
         ("scheduled_dispatches", "idempotency_key TEXT NOT NULL DEFAULT ''"),
+        ("scheduled_dispatches", "dispatch_group_id INTEGER"),
+        ("scheduled_dispatches", "expires_at TEXT NOT NULL DEFAULT ''"),
     ):
         try:
             cur.execute(f"ALTER TABLE {tbl_col[0]} ADD COLUMN {tbl_col[1]}")
