@@ -170,7 +170,7 @@ async function injectWhatsAppText(tabId, text, imageDataUrl, autoSend, expectedG
           ? urlMatch[0].toLowerCase()
           : norm((msgText || "").split("\n")[0] || "").slice(0, 24);
         if (dedupeNeedle) {
-          const recentOuts = Array.from(document.querySelectorAll(".message-out")).slice(-3);
+          const recentOuts = Array.from(document.querySelectorAll(".message-out")).slice(-20);
           const alreadyThere = recentOuts.some((el) => {
             const raw = (el?.innerText || "").toLowerCase();
             return urlMatch ? raw.includes(dedupeNeedle) : norm(raw).includes(dedupeNeedle);
@@ -402,6 +402,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const instanceId = await getInstanceId();
     let claimed = false;
+    let heartbeatTimer = null;
+    try {
 
     if (autoSend) {
       if (offer.dispatchId) {
@@ -425,6 +427,13 @@ document.addEventListener("DOMContentLoaded", () => {
           return;
         }
         claimed = true;
+        heartbeatTimer = window.setInterval(() => {
+          void fetch(`${API}/api/scheduler/${offer.dispatchId}/heartbeat`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ instance_id: instanceId }),
+          }).catch(() => {});
+        }, 45000);
       } else {
         const check = await updateCooldownBanner();
         if (!check.canAuto) {
@@ -499,6 +508,9 @@ document.addEventListener("DOMContentLoaded", () => {
       statusEl.textContent = res.withImage
         ? "Foto + legenda inseridas no grupo! Confira e aperte Enviar."
         : "Oferta colada na caixa do grupo! Confira e aperte Enter.";
+    }
+    } finally {
+      if (heartbeatTimer) window.clearInterval(heartbeatTimer);
     }
   }
 

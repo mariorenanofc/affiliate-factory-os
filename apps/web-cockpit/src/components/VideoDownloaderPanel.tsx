@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { getAdminAuthHeaders } from "../lib/api";
 
 interface VideoAsset {
   id: number;
@@ -46,7 +47,9 @@ export function VideoDownloaderPanel({
 
   const loadAssets = useCallback(async () => {
     try {
-      const res = await fetch(`${apiBase}/api/videos/assets?profile_id=${nicheProfileId}`);
+      const res = await fetch(`${apiBase}/api/videos/assets?profile_id=${nicheProfileId}`, {
+        headers: getAdminAuthHeaders(),
+      });
       if (!res.ok) return;
       const data = await res.json();
       setAssets(Array.isArray(data.items) ? data.items : []);
@@ -70,7 +73,7 @@ export function VideoDownloaderPanel({
     try {
       const res = await fetch(`${workerBase}/api/videos/download-url`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getAdminAuthHeaders() },
         body: JSON.stringify({
           profile_id: nicheProfileId,
           url: clean,
@@ -101,7 +104,10 @@ export function VideoDownloaderPanel({
 
   async function handleDelete(id: number) {
     try {
-      const res = await fetch(`${workerBase}/api/videos/assets/${id}`, { method: "DELETE" });
+      const res = await fetch(`${workerBase}/api/videos/assets/${id}`, {
+        method: "DELETE",
+        headers: getAdminAuthHeaders(),
+      });
       if (res.ok) {
         setAssets((prev) => prev.filter((a) => a.id !== id));
         if (previewId === id) setPreviewId(null);

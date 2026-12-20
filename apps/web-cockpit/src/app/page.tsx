@@ -43,7 +43,7 @@ import {
   Video,
   X,
 } from "lucide-react";
-import { apiFetch, mediaUrl, API_BASE, MEDIA_WORKER_BASE, mediaWorkerFetch } from "../lib/api";
+import { apiFetch, mediaUrl, API_BASE, MEDIA_WORKER_BASE, mediaWorkerFetch, getAdminAuthHeaders } from "../lib/api";
 import {
   extrairMensagemErro,
   formatarDataPTBR,
@@ -1268,6 +1268,7 @@ export default function AffiliateGuidedCockpit() {
         `${MEDIA_WORKER_BASE}/api/creatives/${jobId}/attach-video`,
         {
           method: "POST",
+          headers: getAdminAuthHeaders(),
           body: form,
         }
       );
@@ -1362,7 +1363,8 @@ export default function AffiliateGuidedCockpit() {
     const pollId = window.setInterval(async () => {
       try {
         const pRes = await fetch(
-          `${MEDIA_WORKER_BASE}/api/creatives/progress/${progressId}`
+          `${MEDIA_WORKER_BASE}/api/creatives/progress/${progressId}`,
+          { headers: getAdminAuthHeaders() }
         );
         if (pRes.ok) {
           const pData = (await pRes.json()) as {
@@ -1392,6 +1394,7 @@ export default function AffiliateGuidedCockpit() {
       }
       const res = await fetch(`${MEDIA_WORKER_BASE}/api/creatives/remix-viral`, {
         method: "POST",
+        headers: getAdminAuthHeaders(),
         body: form,
         signal: controller.signal,
       });
@@ -2184,6 +2187,7 @@ export default function AffiliateGuidedCockpit() {
                                     const tmr = window.setTimeout(() => ctrl.abort(), 360000);
                                     const resp = await fetch(`${MEDIA_WORKER_BASE}/api/creatives/remix-viral`, {
                                       method: "POST",
+                                      headers: getAdminAuthHeaders(),
                                       body: fd,
                                       signal: ctrl.signal,
                                     });

@@ -309,6 +309,47 @@ def test_10_ssrf_guard_blocks_internal_and_unknown_hosts():
     assert validate_safe_video_url("https://www.tiktok.com/@user/video/123").startswith("https://www.tiktok.com")
 
 
+def test_11_worker_auth_fail_closed_and_token_validation():
+    os.environ["MEDIA_WORKER_SECRET"] = "test-secret-123"
+    try:
+        # Sem token -> 401
+        r_no_tok = client.get("/api/videos/assets")
+        assert r_no_tok.status_code == 401
+        r_dl_no_tok = client.post("/api/videos/download-url", json={})
+        assert r_dl_no_tok.status_code == 401
+        # Com X-Worker-Token válido -> 200 (assets) ou 400 (payload vazio)
+        r_ok = client.get("/api/videos/assets", headers={"X-Worker-Token": "test-secret-123"})
+        assert r_ok.status_code == 200
+        r_dl_ok = client.post("/api/videos/download-url", json={}, headers={"X-Worker-Token": "test-secret-123"})
+        assert r_dl_ok.status_code == 400
+    finally:
+        os.environ.pop("MEDIA_WORKER_SECRET", None)
+
+
+def test_12_heartbeat_and_fail_backoff():
+    reset_db()
+    past_sp = (CURRENT_NOW - timedelta(minutes=5)).astimezone(sched_mod.SP_TZ).isoformat()
+    item = client.post(
+        "/api/scheduler",
+        json={"channel": "whatsapp_queue", "product_id": 40, "payload_text": "Heartbeat test", "scheduled_for": past_sp},
+    ).json()["item"]
+    c = client.post(
+        f"/api/scheduler/{item['id']}/claim",
+        json={"instance_id": "ext-hb-1", "open_group_title": "Achadinhos & Ofertas VIP"},
+    )
+    assert c.status_code == 200
+    hb = client.post(f"/api/scheduler/{item['id']}/heartbeat", json={"instance_id": "ext-hb-1"})
+    assert hb.status_code == 200
+    f_res = client.post(
+        f"/api/scheduler/{item['id']}/fail",
+        json={"instance_id": "ext-hb-1", "error_message": "Rede lenta"},
+    )
+    assert f_res.status_code == 200
+    assert f_res.json()["status"] == "pending"
+    # Backoff moveu scheduled_for para frente (> CURRENT_NOW)
+    assert f_res.json()["item"]["is_due"] is False
+
+
 if __name__ == "__main__":
     test_1_future_items_not_processed_early()
     test_2_antiban_blocks_second_send_within_45_min()
@@ -320,4 +361,6 @@ if __name__ == "__main__":
     test_8_mcp_schedule_dispatch_idempotency()
     test_9_mark_sent_rejects_wrong_lock_owner()
     test_10_ssrf_guard_blocks_internal_and_unknown_hosts()
-    print("ALL 10 ACCEPTANCE & HARDENING TESTS PASSED!")
+    test_11_worker_auth_fail_closed_and_token_validation()
+    test_12_heartbeat_and_fail_backoff()
+    print("ALL 12 ACCEPTANCE & HARDENING TESTS PASSED!")

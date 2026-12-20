@@ -38,6 +38,16 @@ interface ErrorPayload {
   detail?: string;
 }
 
+export function getAdminAuthHeaders(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const token = window.localStorage.getItem("af_admin_unlocked_token") || "";
+    return token ? { "X-MCP-Token": token } : {};
+  } catch {
+    return {};
+  }
+}
+
 export async function apiFetch<T>(
   endpoint: string,
   options?: RequestInit,
@@ -54,6 +64,7 @@ export async function apiFetch<T>(
       signal: controller.signal,
       headers: {
         "Content-Type": "application/json",
+        ...getAdminAuthHeaders(),
         ...(options?.headers || {}),
       },
       cache: "no-store",

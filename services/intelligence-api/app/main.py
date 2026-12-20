@@ -1,9 +1,12 @@
 import asyncio
+import hmac
 import io
 import json
 import os
+import random
 import re
 import shutil
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -210,6 +213,7 @@ def simulate_income_endpoint(req: IncomeSimulationRequest) -> Dict[str, Any]:
     )
 
 
+@app.get("/health")
 @app.get("/api/health")
 def health_check() -> Dict[str, Any]:
     cfg = get_all_settings()
@@ -1702,7 +1706,8 @@ async def stream_gdrive_video(file_id: str, request: Request) -> Response:
 
 
 @app.get("/api/videos/assets")
-def list_video_assets(profile_id: int = Query(default=1)) -> Dict[str, Any]:
+def list_video_assets(request: Request, profile_id: int = Query(default=1)) -> Dict[str, Any]:
+    _verify_worker_or_admin_token(request)
     from app.services.gdrive_storage import is_gdrive_configured
 
     conn = get_conn()
@@ -1736,15 +1741,34 @@ async def _persist_rendered_mp4_url(rel_url: str, cfg: Dict[str, str]) -> str:
     return clean
 
 
+_WORKER_RATE_BUCKETS: Dict[str, List[float]] = {}
+
+
+def _check_worker_rate_limit(request: Request, max_calls: int = 25, window_sec: int = 60) -> None:
+    ip = (request.client.host if request.client else "") or "unknown"
+    now_ts = time.time()
+    recent = [t for t in _WORKER_RATE_BUCKETS.get(ip, []) if now_ts - t < window_sec]
+    if len(recent) >= max_calls:
+        raise HTTPException(status_code=429, detail="Muitas requisições ao Worker de mídia. Aguarde 1 minuto.")
+    recent.append(now_ts)
+    _WORKER_RATE_BUCKETS[ip] = recent
+
+
 def _verify_worker_or_admin_token(request: Request) -> None:
+    _check_worker_rate_limit(request)
     worker_secret = str(os.environ.get("MEDIA_WORKER_SECRET") or "").strip()
-    if not worker_secret:
-        return
     cfg = get_all_settings()
     mcp_token = str(cfg.get("mcp_access_token") or "").strip()
+    if not worker_secret and not mcp_token:
+        raise HTTPException(
+            status_code=503,
+            detail="Media Worker bloqueado (fail-closed): configure MEDIA_WORKER_SECRET ou MCP_ACCESS_TOKEN.",
+        )
     got_worker = str(request.headers.get("x-worker-token") or "").strip()
     got_mcp = str(request.headers.get("x-mcp-token") or "").strip()
-    if got_worker == worker_secret or (mcp_token and got_mcp == mcp_token):
+    if worker_secret and got_worker and hmac.compare_digest(got_worker, worker_secret):
+        return
+    if mcp_token and got_mcp and hmac.compare_digest(got_mcp, mcp_token):
         return
     raise HTTPException(status_code=401, detail="Acesso não autorizado ao Media Worker.")
 
@@ -1821,7 +1845,8 @@ async def download_and_compress_video_url(request: Request, payload: Dict[str, A
 
 
 @app.delete("/api/videos/assets/{asset_id}")
-async def delete_video_asset(asset_id: int) -> Dict[str, Any]:
+async def delete_video_asset(request: Request, asset_id: int) -> Dict[str, Any]:
+    _verify_worker_or_admin_token(request)
     from app.services.gdrive_storage import delete_gdrive_file
 
     conn = get_conn()
@@ -2136,17 +2161,50 @@ def mark_scheduled_dispatch_sent(
     return {"ok": True, "id": dispatch_id, "status": "sent", "item": enrich_dispatch_item(row_to_dict(updated))}
 
 
+@app.post("/api/scheduler/{dispatch_id}/heartbeat")
+def heartbeat_scheduled_dispatch(
+    dispatch_id: int,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+) -> Dict[str, Any]:
+    from datetime import timedelta
+
+    from app.services.scheduler_service import LOCK_TTL_SECONDS, format_utc_iso, now_utc
+
+    body = payload or {}
+    instance_id = sanitizar_texto_livre(str(body.get("instance_id") or "chrome-ext"), 80) or "chrome-ext"
+    conn = get_conn()
+    new_until = format_utc_iso(now_utc() + timedelta(seconds=LOCK_TTL_SECONDS))
+    cur = conn.cursor()
+    cur.execute(
+        """
+        UPDATE scheduled_dispatches
+        SET locked_until = ?
+        WHERE id = ? AND status = 'sending' AND locked_by = ?
+        """,
+        (new_until, dispatch_id, instance_id),
+    )
+    conn.commit()
+    ok = cur.rowcount == 1
+    conn.close()
+    if not ok:
+        raise HTTPException(status_code=409, detail="Lock não ativo para esta instância.")
+    return {"ok": True, "id": dispatch_id, "locked_until": new_until}
+
+
 @app.post("/api/scheduler/{dispatch_id}/fail")
 def fail_scheduled_dispatch(
     dispatch_id: int,
     payload: Optional[Dict[str, Any]] = Body(default=None),
 ) -> Dict[str, Any]:
+    from datetime import timedelta
+
     from app.services.scheduler_service import (
         MAX_RETRIES,
         _append_audit_entry,
         enrich_dispatch_item,
         format_utc_iso,
         now_utc,
+        parse_iso_utc,
     )
 
     body = payload or {}
@@ -2163,13 +2221,27 @@ def fail_scheduled_dispatch(
     item = row_to_dict(row)
     retries = int(item.get("retry_count") or 0) + 1
     next_status = "failed" if (permanent or retries >= MAX_RETRIES) else "pending"
-    now_iso = format_utc_iso(now_utc())
+    utc_now = now_utc()
+    now_iso = format_utc_iso(utc_now)
+
+    # Backoff exponencial (2, 5, 15 min) + jitter aleatório (15-60s) quando volta para pending
+    sched_dt = parse_iso_utc(str(item.get("scheduled_for") or ""))
+    next_sched_iso = format_utc_iso(sched_dt)
+    backoff_note = ""
+    if next_status == "pending":
+        backoff_mins = (2, 5, 15)[min(retries - 1, 2)]
+        jitter_secs = random.randint(15, 60)
+        retry_dt = utc_now + timedelta(minutes=backoff_mins, seconds=jitter_secs)
+        if retry_dt > sched_dt:
+            next_sched_iso = format_utc_iso(retry_dt)
+            backoff_note = f" (próxima tentativa em +{backoff_mins}m{jitter_secs}s)"
+
     new_audit = _append_audit_entry(
         item.get("audit_log_json"),
         str(item.get("status") or "sending"),
         next_status,
         origin=instance_id,
-        reason=f"Tentativa {retries}/{MAX_RETRIES}: {err_msg}",
+        reason=f"Tentativa {retries}/{MAX_RETRIES}: {err_msg}{backoff_note}",
     )
     conn.execute(
         """
@@ -2177,13 +2249,14 @@ def fail_scheduled_dispatch(
         SET status = ?,
             retry_count = ?,
             last_attempt_at = ?,
+            scheduled_for = ?,
             locked_by = '',
             locked_until = '',
             error_message = ?,
             audit_log_json = ?
         WHERE id = ?
         """,
-        (next_status, retries, now_iso, err_msg, new_audit, dispatch_id),
+        (next_status, retries, now_iso, next_sched_iso, err_msg, new_audit, dispatch_id),
     )
     conn.commit()
     updated = conn.execute("SELECT * FROM scheduled_dispatches WHERE id = ?", (dispatch_id,)).fetchone()
@@ -2951,7 +3024,9 @@ async def preview_creative_script_endpoint(req: PreviewScriptRequest) -> Dict[st
 
 
 @app.post("/api/creatives/generate")
-async def generate_creative_endpoint(req: GenerateCreativeRequest) -> Dict[str, Any]:
+async def generate_creative_endpoint(request: Request, req: GenerateCreativeRequest) -> Dict[str, Any]:
+    if req.render_video:
+        _verify_worker_or_admin_token(request)
     cfg = get_all_settings()
     conn = get_conn()
     prod_row = conn.execute("SELECT * FROM products WHERE id = ?", (req.product_id,)).fetchone()
@@ -3085,10 +3160,12 @@ async def generate_creative_endpoint(req: GenerateCreativeRequest) -> Dict[str, 
 
 @app.post("/api/creatives/{job_id}/attach-video")
 async def attach_base_video_endpoint(
+    request: Request,
     job_id: int,
     file: Optional[UploadFile] = File(None),
     files: Optional[List[UploadFile]] = File(None),
 ) -> Dict[str, Any]:
+    _verify_worker_or_admin_token(request)
     """
     Fluxo Híbrido (Google Flow / YouTube Create / CapCut):
     Recebe 1 ou mais clipes de vídeo reais enviados pelo usuário, costura em sequência 9:16
@@ -3218,7 +3295,8 @@ def _set_progress(progress_id: str, step: int, total: int, label: str, done: boo
 
 
 @app.get("/api/creatives/progress/{progress_id}")
-def get_creative_progress(progress_id: str) -> Dict[str, Any]:
+def get_creative_progress(request: Request, progress_id: str) -> Dict[str, Any]:
+    _verify_worker_or_admin_token(request)
     return REMIX_PROGRESS.get(
         progress_id,
         {"step": 0, "total": 5, "label": "Iniciando...", "percent": 5, "done": False},
@@ -3227,12 +3305,14 @@ def get_creative_progress(progress_id: str) -> Dict[str, Any]:
 
 @app.post("/api/creatives/remix-viral")
 async def remix_viral_video_endpoint(
+    request: Request,
     product_id: int = Form(...),
     dm_keyword: str = Form("QUERO"),
     video_url: str = Form(""),
     progress_id: str = Form(""),
     file: Optional[UploadFile] = File(None),
 ) -> Dict[str, Any]:
+    _verify_worker_or_admin_token(request)
     """
     Recria um vídeo 100% inédito e autoral usando um vídeo viral (arquivo local OU link)
     como referência de ritmo/câmera + a foto oficial do produto (preservando cor, formato e rótulo fiéis).
@@ -3760,7 +3840,8 @@ def export_system_backup() -> JSONResponse:
 
 
 @app.post("/api/creatives/{job_id}/variation")
-async def create_creative_variation(job_id: int, req: CreativeVariationRequest) -> Dict[str, Any]:
+async def create_creative_variation(request: Request, job_id: int, req: CreativeVariationRequest) -> Dict[str, Any]:
+    _verify_worker_or_admin_token(request)
     """
     Gera uma variação A/B em 1 clique a partir de um vídeo já criado:
     troca o ângulo e o gancho dos primeiros 3s (evitando repetir o gancho anterior)
