@@ -26,7 +26,11 @@ export function mediaUrl(path?: string): string {
     return urlSegura(path);
   }
   const cleanRel = path.startsWith("/") ? path : `/${path}`;
-  const base = cleanRel.startsWith("/api/media/gdrive/") ? MEDIA_WORKER_BASE : API_BASE;
+  const isWorkerMedia =
+    cleanRel.startsWith("/api/media/gdrive/") ||
+    cleanRel.startsWith("/media/renders/") ||
+    cleanRel.toLowerCase().endsWith(".mp4");
+  const base = isWorkerMedia ? MEDIA_WORKER_BASE : API_BASE;
   return `${base}${cleanRel}`;
 }
 

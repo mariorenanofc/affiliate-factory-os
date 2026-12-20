@@ -1698,6 +1698,27 @@ def list_video_assets(profile_id: int = Query(default=1)) -> Dict[str, Any]:
     return {"items": items, "gdrive_configured": is_gdrive_configured(get_all_settings())}
 
 
+async def _persist_rendered_mp4_url(rel_url: str, cfg: Dict[str, str]) -> str:
+    """Se Google Drive estiver configurado, sobe o MP4 renderizado e retorna /api/media/gdrive/{id} permanente."""
+    clean = (rel_url or "").strip()
+    if not clean.startswith("/media/") or not clean.lower().endswith(".mp4"):
+        return clean
+    try:
+        from app.services.gdrive_storage import is_gdrive_configured, upload_video_to_gdrive
+
+        if not is_gdrive_configured(cfg):
+            return clean
+        local_file = MEDIA_DIR / clean.removeprefix("/media/")
+        if not local_file.exists():
+            return clean
+        gd = await upload_video_to_gdrive(local_file, local_file.name, cfg)
+        if gd.get("file_id"):
+            return f"/api/media/gdrive/{gd['file_id']}"
+    except Exception:
+        pass
+    return clean
+
+
 @app.post("/api/videos/download-url")
 async def download_and_compress_video_url(payload: Dict[str, Any]) -> Dict[str, Any]:
     from app.services.video_downloader import download_compress_and_store_video
@@ -2997,7 +3018,7 @@ async def generate_creative_endpoint(req: GenerateCreativeRequest) -> Dict[str, 
             media_data["audio_url"],
             media_data["cutout_url"],
             media_data["scene_url"],
-            media_data["video_url"],
+            await _persist_rendered_mp4_url(str(media_data.get("video_url") or ""), cfg),
             media_data["duration_sec"],
             media_data["render_engine"],
             json.dumps(audit, ensure_ascii=False),
@@ -3119,7 +3140,7 @@ async def attach_base_video_endpoint(
         shutil.copy2(base_video_path, out_mp4)
         render_engine = "direct_upload_mp4"
 
-    new_video_url = f"/media/renders/{out_mp4.name}"
+    new_video_url = await _persist_rendered_mp4_url(f"/media/renders/{out_mp4.name}", get_all_settings())
     conn = get_conn()
     conn.execute(
         "UPDATE creative_jobs SET video_url = ?, render_engine = ? WHERE id = ?",
@@ -3271,7 +3292,7 @@ async def remix_viral_video_endpoint(
             res["audio_url"],
             res["cutout_url"],
             res["scene_url"],
-            res["video_url"],
+            await _persist_rendered_mp4_url(str(res.get("video_url") or ""), cfg),
             res["duration_sec"],
             res["render_engine"],
             json.dumps(audit, ensure_ascii=False),
@@ -3780,7 +3801,7 @@ async def create_creative_variation(job_id: int, req: CreativeVariationRequest) 
             media_data["audio_url"],
             media_data["cutout_url"],
             media_data["scene_url"],
-            media_data["video_url"],
+            await _persist_rendered_mp4_url(str(media_data.get("video_url") or ""), cfg),
             media_data["duration_sec"],
             f"{media_data['render_engine']}_ab",
             json.dumps(audit, ensure_ascii=False),
