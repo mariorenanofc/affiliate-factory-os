@@ -121,15 +121,25 @@ async def upload_video_to_gdrive(
 async def download_gdrive_file_bytes(
     file_id: str,
     cfg: Optional[Dict[str, str]] = None,
-) -> Tuple[bytes, str]:
+    range_header: str = "",
+) -> Tuple[bytes, str, int, Dict[str, str]]:
     token = await get_access_token(cfg)
     url = f"{DRIVE_FILES_URL}/{file_id}?alt=media"
+    req_headers: Dict[str, str] = {"Authorization": f"Bearer {token}"}
+    if range_header:
+        req_headers["Range"] = range_header
     async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-        resp = await client.get(url, headers={"Authorization": f"Bearer {token}"})
-    if resp.status_code != 200:
+        resp = await client.get(url, headers=req_headers)
+    if resp.status_code not in (200, 206):
         raise RuntimeError(f"Falha ao ler vídeo do Google Drive ({resp.status_code}).")
     ctype = resp.headers.get("content-type", "video/mp4").split(";")[0].strip()
-    return resp.content, ctype
+    extra_headers: Dict[str, str] = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, max-age=3600",
+    }
+    if resp.headers.get("content-range"):
+        extra_headers["Content-Range"] = resp.headers["content-range"]
+    return resp.content, ctype, resp.status_code, extra_headers
 
 
 async def delete_gdrive_file(file_id: str, cfg: Optional[Dict[str, str]] = None) -> bool:

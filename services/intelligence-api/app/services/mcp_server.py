@@ -34,13 +34,18 @@ MCP_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "schedule_dispatch",
-        "description": "Agenda o envio de uma oferta ou texto para a fila do Telegram ou WhatsApp.",
+        "description": "Agenda o envio de uma oferta ou texto para a fila do Telegram ou WhatsApp com idempotência e resolução automática de mídia/grupo.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "payload_text": {"type": "string"},
                 "channel": {"type": "string", "enum": ["telegram", "whatsapp_queue"], "default": "telegram"},
-                "scheduled_for": {"type": "string", "description": "ISO datetime opcional"},
+                "scheduled_for": {"type": "string", "description": "ISO 8601 com fuso (ex: 2026-12-20T09:30:00-03:00)"},
+                "product_id": {"type": "integer", "description": "ID do produto no catálogo"},
+                "media_url": {"type": "string", "description": "URL da foto do produto (obrigatória no WhatsApp)"},
+                "target_group": {"type": "string", "description": "Nome do grupo alvo (ex: Achadinhos & Ofertas VIP)"},
+                "store_key": {"type": "string", "default": "shopee"},
+                "idempotency_key": {"type": "string", "description": "Chave opcional para evitar duplicação em retries"},
             },
             "required": ["payload_text"],
         },
@@ -135,6 +140,7 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
         if tool_name == "schedule_dispatch":
             from app.services.scheduler_service import (
                 _append_audit_entry,
+                build_dispatch_idempotency_key,
                 format_utc_iso,
                 parse_iso_utc,
                 resolve_dispatch_assets,
@@ -150,8 +156,32 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
             req_media = str(args.get("media_url") or "").strip()
             req_group = str(args.get("target_group") or "").strip()
             store_key = str(args.get("store_key") or "shopee").strip() or "shopee"
+            idem_key = build_dispatch_idempotency_key(
+                channel, sched_utc, text, str(args.get("idempotency_key") or "")
+            )
 
             conn = get_conn()
+            existing = conn.execute(
+                "SELECT id FROM scheduled_dispatches WHERE idempotency_key = ? AND status != 'failed' LIMIT 1",
+                (idem_key,),
+            ).fetchone()
+            if existing:
+                conn.close()
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {"ok": True, "dispatch_id": existing["id"], "deduplicated": True}
+                                ),
+                            }
+                        ]
+                    },
+                }
+
             resolved_pid, resolved_media, resolved_group = resolve_dispatch_assets(
                 conn,
                 product_id=req_pid,
@@ -160,22 +190,25 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
                 target_group=req_group,
                 channel=channel,
             )
+            media_source = "explicit" if req_media else ("catalog_or_product" if resolved_media else "none")
             if not resolved_media:
                 resolved_media = await resolve_media_via_inspect(text, cfg)
+                if resolved_media:
+                    media_source = "inspect_product_url"
             audit_json = _append_audit_entry(
                 "[]",
                 "new",
                 "pending",
                 origin="mcp",
-                reason=f"Agendado para {sched_utc} (grupo: {resolved_group or '-'})",
+                reason=f"Agendado para {sched_utc} (grupo: {resolved_group or '-'}, media: {media_source})",
             )
             cur = conn.cursor()
             cur.execute(
                 """
                 INSERT INTO scheduled_dispatches (
                     profile_id, product_id, channel, target_group, origin, store_key,
-                    payload_text, media_url, scheduled_for, status, audit_log_json, created_at
-                ) VALUES (1, ?, ?, ?, 'mcp', ?, ?, ?, ?, 'pending', ?, ?)
+                    payload_text, media_url, scheduled_for, status, idempotency_key, audit_log_json, created_at
+                ) VALUES (1, ?, ?, ?, 'mcp', ?, ?, ?, ?, 'pending', ?, ?, ?)
                 """,
                 (
                     resolved_pid,
@@ -185,6 +218,7 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
                     text,
                     resolved_media,
                     sched_utc,
+                    idem_key,
                     audit_json,
                     now,
                 ),

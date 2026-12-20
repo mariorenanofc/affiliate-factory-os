@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
+from urllib.parse import urlparse
 
 import httpx
 
@@ -15,6 +18,62 @@ from app.database import MEDIA_DIR
 from app.services.gdrive_storage import is_gdrive_configured, upload_video_to_gdrive
 
 MAX_INPUT_BYTES = 50 * 1024 * 1024  # 50 MB cap para manter segurança em instâncias leves
+ALLOWED_VIDEO_HOST_SUFFIXES = (
+    "tiktok.com",
+    "tiktokv.com",
+    "tiktokcdn.com",
+    "instagram.com",
+    "cdninstagram.com",
+    "fbcdn.net",
+    "youtube.com",
+    "youtu.be",
+    "googlevideo.com",
+    "shopee.com.br",
+    "shopee.com",
+    "s.shopee.com.br",
+    "sv.shopee.com.br",
+    "shopeemobile.com",
+    "mercadolivre.com.br",
+    "mercadolivre.com",
+    "mlstatic.com",
+    "amazon.com.br",
+    "amzn.to",
+    "aliexpress.com",
+)
+
+
+def validate_safe_video_url(url: str) -> str:
+    """Proteção anti-SSRF: permite apenas domínios de vídeo/loja confiáveis e bloqueia IPs privados."""
+    clean_url = (url or "").strip()
+    parsed = urlparse(clean_url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Informe uma URL pública válida (http:// ou https://).")
+    host = parsed.hostname.lower().rstrip(".")
+    if host in ("localhost", "metadata.google.internal") or not any(
+        host == sfx or host.endswith(f".{sfx}") for sfx in ALLOWED_VIDEO_HOST_SUFFIXES
+    ):
+        raise ValueError(
+            "Domínio não permitido para download. Use links de TikTok, Instagram, YouTube, Shopee, Mercado Livre, Amazon ou AliExpress."
+        )
+    try:
+        infos = socket.getaddrinfo(host, None)
+        for info in infos:
+            ip_str = info[4][0]
+            ip_obj = ipaddress.ip_address(ip_str)
+            if (
+                ip_obj.is_private
+                or ip_obj.is_loopback
+                or ip_obj.is_link_local
+                or ip_obj.is_multicast
+                or ip_obj.is_reserved
+                or ip_obj.is_unspecified
+            ):
+                raise ValueError("Endereço de destino bloqueado por segurança (IP interno/privado).")
+    except ValueError:
+        raise
+    except Exception:
+        raise ValueError("Não foi possível resolver o domínio informado.")
+    return clean_url
 
 
 def detect_video_platform(url: str) -> str:
@@ -166,9 +225,7 @@ async def download_compress_and_store_video(
     remix_mirror: bool = False,
     remix_mute_audio: bool = False,
 ) -> Dict[str, Any]:
-    clean_url = (url or "").strip()
-    if not clean_url.startswith(("http://", "https://")):
-        raise ValueError("Informe uma URL válida (http:// ou https://).")
+    clean_url = validate_safe_video_url(url)
 
     platform = detect_video_platform(clean_url)
     with tempfile.TemporaryDirectory() as tmp_str:

@@ -162,6 +162,25 @@ async function injectWhatsAppText(tabId, text, imageDataUrl, autoSend, expectedG
 
       const countOutMsgs = () => document.querySelectorAll(".message-out").length;
       const beforeCount = countOutMsgs();
+
+      // Dedupe antes de reenviar: se a oferta (link ou trecho) já apareceu nos últimos balões, não duplica
+      if (shouldSend) {
+        const urlMatch = (msgText || "").match(/https?:\/\/[^\s]+/i);
+        const dedupeNeedle = urlMatch
+          ? urlMatch[0].toLowerCase()
+          : norm((msgText || "").split("\n")[0] || "").slice(0, 24);
+        if (dedupeNeedle) {
+          const recentOuts = Array.from(document.querySelectorAll(".message-out")).slice(-3);
+          const alreadyThere = recentOuts.some((el) => {
+            const raw = (el?.innerText || "").toLowerCase();
+            return urlMatch ? raw.includes(dedupeNeedle) : norm(raw).includes(dedupeNeedle);
+          });
+          if (alreadyThere) {
+            return { ok: true, withImage: Boolean(imgData), confirmedDom: true, alreadySentDom: true };
+          }
+        }
+      }
+
       let withImage = false;
 
       if (imgData && imgData.startsWith("data:")) {

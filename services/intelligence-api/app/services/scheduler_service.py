@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import datetime, timedelta, timezone
@@ -14,8 +15,21 @@ except Exception:
 
 DEFAULT_WHATSAPP_GROUP_NAME = "Achadinhos & Ofertas VIP"
 ANTIBAN_MIN_INTERVAL_MINUTES = 45
-LOCK_TTL_SECONDS = 90
+LOCK_TTL_SECONDS = 180
 MAX_RETRIES = 3
+
+
+def build_dispatch_idempotency_key(
+    channel: str,
+    scheduled_for_utc: str,
+    payload_text: str,
+    explicit_key: str = "",
+) -> str:
+    clean_explicit = (explicit_key or "").strip()[:120]
+    if clean_explicit:
+        return clean_explicit
+    raw = f"{channel}|{scheduled_for_utc}|{(payload_text or '').strip()[:240]}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
 def now_utc() -> datetime:

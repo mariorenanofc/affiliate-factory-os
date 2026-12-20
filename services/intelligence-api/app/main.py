@@ -122,10 +122,19 @@ async def _forward_heavy_media_to_worker(request: Request, call_next: Any) -> Re
         fwd_headers["content-type"] = request.headers["content-type"]
     if request.headers.get("x-mcp-token"):
         fwd_headers["x-mcp-token"] = request.headers["x-mcp-token"]
-    body = await request.body() if request.method in ("POST", "PUT", "PATCH") else None
+    if request.headers.get("range"):
+        fwd_headers["range"] = request.headers["range"]
+    worker_secret = str(os.environ.get("MEDIA_WORKER_SECRET") or "").strip()
+    if worker_secret:
+        fwd_headers["x-worker-token"] = worker_secret
     try:
         async with httpx.AsyncClient(timeout=240.0, follow_redirects=True) as client_http:
-            resp = await client_http.request(request.method, target, content=body, headers=fwd_headers)
+            if request.method in ("POST", "PUT", "PATCH"):
+                resp = await client_http.request(
+                    request.method, target, content=request.aiter_bytes(), headers=fwd_headers
+                )
+            else:
+                resp = await client_http.request(request.method, target, headers=fwd_headers)
         return Response(
             content=resp.content,
             status_code=resp.status_code,
@@ -1671,15 +1680,23 @@ async def proxy_external_image(url: str = Query(...)) -> Response:
 
 
 @app.get("/api/media/gdrive/{file_id}")
-async def stream_gdrive_video(file_id: str) -> Response:
+async def stream_gdrive_video(file_id: str, request: Request) -> Response:
     from app.services.gdrive_storage import download_gdrive_file_bytes
 
-    clean_id = re.sub(r"[^a-zA-Z0-9_-]", "", file_id or "")
-    if not clean_id:
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{10,120}", file_id or ""):
         raise HTTPException(status_code=400, detail="ID do arquivo inválido.")
     try:
-        content, ctype = await download_gdrive_file_bytes(clean_id, get_all_settings())
-        return Response(content=content, media_type=ctype or "video/mp4")
+        content, ctype, status_code, extra_headers = await download_gdrive_file_bytes(
+            file_id,
+            get_all_settings(),
+            range_header=str(request.headers.get("range") or ""),
+        )
+        return Response(
+            content=content,
+            status_code=status_code,
+            media_type=ctype or "video/mp4",
+            headers=extra_headers,
+        )
     except Exception as err:
         raise HTTPException(status_code=502, detail=str(err))
 
@@ -1719,8 +1736,22 @@ async def _persist_rendered_mp4_url(rel_url: str, cfg: Dict[str, str]) -> str:
     return clean
 
 
+def _verify_worker_or_admin_token(request: Request) -> None:
+    worker_secret = str(os.environ.get("MEDIA_WORKER_SECRET") or "").strip()
+    if not worker_secret:
+        return
+    cfg = get_all_settings()
+    mcp_token = str(cfg.get("mcp_access_token") or "").strip()
+    got_worker = str(request.headers.get("x-worker-token") or "").strip()
+    got_mcp = str(request.headers.get("x-mcp-token") or "").strip()
+    if got_worker == worker_secret or (mcp_token and got_mcp == mcp_token):
+        return
+    raise HTTPException(status_code=401, detail="Acesso não autorizado ao Media Worker.")
+
+
 @app.post("/api/videos/download-url")
-async def download_and_compress_video_url(payload: Dict[str, Any]) -> Dict[str, Any]:
+async def download_and_compress_video_url(request: Request, payload: Dict[str, Any]) -> Dict[str, Any]:
+    _verify_worker_or_admin_token(request)
     from app.services.video_downloader import download_compress_and_store_video
 
     url = str(payload.get("url") or "").strip()
@@ -2071,6 +2102,13 @@ def mark_scheduled_dispatch_sent(
         raise HTTPException(status_code=404, detail="Item agendado não encontrado.")
 
     item = row_to_dict(row)
+    current_lock = str(item.get("locked_by") or "").strip()
+    if current_lock and current_lock != instance_id:
+        conn.close()
+        raise HTTPException(
+            status_code=409,
+            detail=f"Lock pertence a outra instância ('{current_lock}').",
+        )
     now_iso = format_utc_iso(now_utc())
     new_audit = _append_audit_entry(
         item.get("audit_log_json"),

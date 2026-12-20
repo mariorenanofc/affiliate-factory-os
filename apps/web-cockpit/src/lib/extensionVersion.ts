@@ -1,1 +1,1 @@
-export const LATEST_EXTENSION_VERSION = "1.4.0";
+export const LATEST_EXTENSION_VERSION = "1.4.1";

@@ -121,6 +121,9 @@ export function VideoDownloaderPanel({
           <p className="text-xs text-slate-500 dark:text-slate-400">
             TikTok, Instagram Reels, YouTube Shorts ou Shopee — comprime em 9:16 leve e libera espaço no banco.
           </p>
+          <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5">
+            Aviso: vídeos de terceiros servem como base de remix/narração — evite repostar idêntico na Shopee Vídeo.
+          </p>
         </div>
         <span
           className={`text-[11px] font-semibold px-2.5 py-1 rounded-full ${

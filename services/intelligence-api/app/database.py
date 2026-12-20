@@ -556,6 +556,15 @@ def init_db() -> None:
         except Exception:
             pass
 
+    for tbl_col in (
+        ("video_assets", "is_third_party INTEGER NOT NULL DEFAULT 1"),
+        ("scheduled_dispatches", "idempotency_key TEXT NOT NULL DEFAULT ''"),
+    ):
+        try:
+            cur.execute(f"ALTER TABLE {tbl_col[0]} ADD COLUMN {tbl_col[1]}")
+        except Exception:
+            pass
+
     # Safe migrations on niche_profiles (Perfis, Bio & Site Config)
     for col_def in (
         "avatar_url TEXT NOT NULL DEFAULT ''",

@@ -250,6 +250,65 @@ def test_7_requeued_item_sorts_by_scheduled_for_not_id():
     assert [u["id"] for u in upcoming] == [id_early, id_late]
 
 
+def test_8_mcp_schedule_dispatch_idempotency():
+    reset_db()
+    sched_sp = (CURRENT_NOW + timedelta(hours=2)).astimezone(sched_mod.SP_TZ).isoformat()
+    args = {
+        "channel": "whatsapp_queue",
+        "product_id": 40,
+        "payload_text": "Oferta Idempotente https://s.shopee.com.br/balanca40",
+        "scheduled_for": sched_sp,
+        "idempotency_key": "idem-balanca-001",
+    }
+    r1 = asyncio.run(
+        handle_mcp_jsonrpc({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "schedule_dispatch", "arguments": args}})
+    )
+    r2 = asyncio.run(
+        handle_mcp_jsonrpc({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "schedule_dispatch", "arguments": args}})
+    )
+    d1 = json.loads(r1["result"]["content"][0]["text"])
+    d2 = json.loads(r2["result"]["content"][0]["text"])
+    assert d1["dispatch_id"] == d2["dispatch_id"]
+    assert d2.get("deduplicated") is True
+    assert len(client.get("/api/scheduler").json()["upcoming"]) == 1
+
+
+def test_9_mark_sent_rejects_wrong_lock_owner():
+    reset_db()
+    past_sp = (CURRENT_NOW - timedelta(minutes=5)).astimezone(sched_mod.SP_TZ).isoformat()
+    item = client.post(
+        "/api/scheduler",
+        json={"channel": "whatsapp_queue", "product_id": 40, "payload_text": "Lock owner test", "scheduled_for": past_sp},
+    ).json()["item"]
+    c1 = client.post(
+        f"/api/scheduler/{item['id']}/claim",
+        json={"instance_id": "ext-owner-1", "open_group_title": "Achadinhos & Ofertas VIP"},
+    )
+    assert c1.status_code == 200
+    m_wrong = client.post(
+        f"/api/scheduler/{item['id']}/mark-sent",
+        json={"instance_id": "ext-other-2", "confirmed_dom": True},
+    )
+    assert m_wrong.status_code == 409
+    m_ok = client.post(
+        f"/api/scheduler/{item['id']}/mark-sent",
+        json={"instance_id": "ext-owner-1", "confirmed_dom": True},
+    )
+    assert m_ok.status_code == 200
+
+
+def test_10_ssrf_guard_blocks_internal_and_unknown_hosts():
+    from app.services.video_downloader import validate_safe_video_url
+
+    for bad in ("http://169.254.169.254/latest/meta-data", "http://127.0.0.1:8000/x.mp4", "https://evil.example.com/a.mp4"):
+        try:
+            validate_safe_video_url(bad)
+            raise AssertionError(f"Expected SSRF rejection for {bad}")
+        except ValueError:
+            pass
+    assert validate_safe_video_url("https://www.tiktok.com/@user/video/123").startswith("https://www.tiktok.com")
+
+
 if __name__ == "__main__":
     test_1_future_items_not_processed_early()
     test_2_antiban_blocks_second_send_within_45_min()
@@ -258,4 +317,7 @@ if __name__ == "__main__":
     test_5_wrong_group_aborts_claim()
     test_6_two_instances_atomic_lock()
     test_7_requeued_item_sorts_by_scheduled_for_not_id()
-    print("ALL 7 ACCEPTANCE TESTS PASSED!")
+    test_8_mcp_schedule_dispatch_idempotency()
+    test_9_mark_sent_rejects_wrong_lock_owner()
+    test_10_ssrf_guard_blocks_internal_and_unknown_hosts()
+    print("ALL 10 ACCEPTANCE & HARDENING TESTS PASSED!")
