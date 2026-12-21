@@ -336,16 +336,52 @@ async def run_scheduler_tick() -> None:
     # Limpeza automática: cupons sem destaque/validade com +7 dias, envios com +48h e retenção de mídias
     cutoff_7d = (now_dt - timedelta(days=7)).isoformat()
     cutoff_48h = (now_dt - timedelta(hours=48)).isoformat()
+    cutoff_8d = (now_dt - timedelta(days=8)).isoformat()
     conn.execute(
         "DELETE FROM coupons WHERE is_featured = 0 AND expires_at = '' AND created_at < ?",
         (cutoff_7d,),
     )
     conn.execute(
-        "DELETE FROM scheduled_dispatches WHERE status IN ('sent', 'failed', 'cancelled') AND created_at < ?",
-        (cutoff_48h,),
+        "DELETE FROM scheduled_dispatches WHERE status IN ('sent', 'failed', 'cancelled', 'expired') AND created_at < ?",
+        (cutoff_8d,),
     )
     conn.commit()
     conn.close()
+
+    # Fase 2: Auto-preenchimento da grade a cada 15 min + Resumo Diário às 22h30 BRT
+    try:
+        from app.database import get_all_settings, update_settings
+        from app.services.dispatch_groups_service import (
+            auto_fill_all_dispatch_groups,
+            build_daily_automation_summary,
+        )
+
+        cfg_auto = get_all_settings()
+        if str(cfg_auto.get("automation_kill_switch") or "0") != "1" and (now_brt.minute % 15 == 0):
+            c_fill = get_conn()
+            fill_res = auto_fill_all_dispatch_groups(c_fill)
+            c_fill.close()
+            if fill_res.get("warnings"):
+                update_settings(
+                    {"automation_last_autofill_warnings": json.dumps(fill_res["warnings"], ensure_ascii=False)}
+                )
+        if hhmm == "22:30" and str(cfg_auto.get("automation_daily_summary_date") or "") != today_date:
+            c_sum = get_conn()
+            raw_w = str(cfg_auto.get("automation_last_autofill_warnings") or "[]")
+            try:
+                w_list = json.loads(raw_w)
+            except Exception:
+                w_list = []
+            summary = build_daily_automation_summary(c_sum, filter_warnings=w_list if isinstance(w_list, list) else [])
+            c_sum.close()
+            update_settings(
+                {
+                    "automation_daily_summary_json": json.dumps(summary, ensure_ascii=False),
+                    "automation_daily_summary_date": today_date,
+                }
+            )
+    except Exception:
+        pass
 
     cleanup_old_media_files()
 

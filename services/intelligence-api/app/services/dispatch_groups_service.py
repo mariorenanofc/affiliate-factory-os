@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import json
+import random
 import re
-from datetime import timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.database import row_to_dict
 from app.services.scheduler_service import (
     SP_TZ,
     _append_audit_entry,
+    build_dispatch_idempotency_key,
     format_utc_iso,
     now_utc,
     parse_iso_utc,
@@ -297,3 +299,308 @@ def serialize_dispatch_group(row: Any, conn: Optional[Any] = None) -> Dict[str, 
     if conn is not None and d.get("id"):
         d["stats"] = get_group_daily_stats(conn, d)
     return d
+
+
+def _parse_hhmm(hhmm: str, default_h: int, default_m: int) -> Tuple[int, int]:
+    try:
+        parts = (hhmm or "").strip().split(":")
+        h = max(0, min(23, int(parts[0])))
+        m = max(0, min(59, int(parts[1]))) if len(parts) > 1 else 0
+        return h, m
+    except Exception:
+        return default_h, default_m
+
+
+def _collect_group_dedupe(conn: Any, target_group: str, dedupe_days: int) -> Tuple[Set[int], Set[str]]:
+    cutoff = now_utc() - timedelta(days=max(1, dedupe_days))
+    rows = conn.execute(
+        """
+        SELECT product_id, payload_text, status, sent_at
+        FROM scheduled_dispatches
+        WHERE target_group = ?
+          AND status IN ('sent', 'pending', 'pending_approval', 'sending')
+        """,
+        (target_group,),
+    ).fetchall()
+    seen_pids: Set[int] = set()
+    seen_urls: Set[str] = set()
+    for r in rows:
+        st = str(r["status"] or "")
+        if st == "sent":
+            sa = str(r["sent_at"] or "")
+            if not sa or parse_iso_utc(sa) < cutoff:
+                continue
+        if r["product_id"]:
+            seen_pids.add(int(r["product_id"]))
+        for u in re.findall(r"https?://[^\s]+", str(r["payload_text"] or "")):
+            seen_urls.add(u.rstrip(".,);!").lower())
+    return seen_pids, seen_urls
+
+
+def _score_candidate(item: Dict[str, Any]) -> float:
+    price = float(item.get("price") or 0)
+    old_p = float(item.get("normal_price") or item.get("original_price") or 0)
+    disc = float(item.get("discount_pct") or 0)
+    if disc <= 0 and old_p > price > 0:
+        disc = (1.0 - price / old_p) * 100.0
+    comm = float(item.get("commission_rate") or 0)
+    sales = min(int(item.get("sales_count") or item.get("sales") or 0), 5000) / 100.0
+    return disc * 2.0 + comm * 1.5 + sales
+
+
+def _interleave_by_store(candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    buckets: Dict[str, List[Dict[str, Any]]] = {}
+    for c in candidates:
+        st = str(c.get("store_key") or c.get("platform") or "shopee").lower()
+        buckets.setdefault(st, []).append(c)
+    for st in buckets:
+        buckets[st].sort(key=_score_candidate, reverse=True)
+    ordered_stores = sorted(buckets.keys())
+    mixed: List[Dict[str, Any]] = []
+    while any(buckets[s] for s in ordered_stores):
+        for s in ordered_stores:
+            if buckets[s]:
+                mixed.append(buckets[s].pop(0))
+    return mixed
+
+
+def auto_fill_dispatch_group(
+    conn: Any,
+    group: Dict[str, Any],
+    *,
+    jitter_fn: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Monta a grade do dia (ou próximo horário livre) para um grupo de disparo ativo."""
+    gid = int(group["id"])
+    if not group.get("enabled", True):
+        return {"group_id": gid, "enqueued": 0, "skipped_reason": "Grupo pausado", "warning": ""}
+
+    stats = get_group_daily_stats(conn, group)
+    slots_needed = max(0, stats["remaining_today"] - stats["pending_count"])
+    if slots_needed <= 0:
+        return {"group_id": gid, "enqueued": 0, "skipped_reason": "Grade do dia já completa", "warning": ""}
+
+    seen_pids, seen_urls = _collect_group_dedupe(conn, group["target_group"], int(group.get("dedupe_days") or 7))
+
+    # Busca candidatos em products (prioridade com affiliate_url + image_url) e catalog_offers
+    raw_candidates: List[Dict[str, Any]] = []
+    for r in conn.execute(
+        "SELECT *, platform as store_key FROM products WHERE affiliate_url != '' AND image_url != '' ORDER BY id DESC LIMIT 120"
+    ).fetchall():
+        d = row_to_dict(r)
+        if d:
+            d["_pid"] = int(d["id"])
+            raw_candidates.append(d)
+
+    for r in conn.execute(
+        """
+        SELECT id, seller as store_key, title, price, price_from as original_price, discount_pct,
+               commission_rate, 0 as sales_count, product_url as affiliate_url, image_url
+        FROM catalog_offers
+        WHERE product_url != '' AND image_url != ''
+        ORDER BY discount_pct DESC, id DESC LIMIT 160
+        """
+    ).fetchall():
+        d = row_to_dict(r)
+        if d:
+            d["_pid"] = None
+            d["platform"] = d.get("store_key") or "shopee"
+            raw_candidates.append(d)
+
+    eligible: List[Dict[str, Any]] = []
+    seen_batch_urls: Set[str] = set()
+    for c in raw_candidates:
+        link = str(c.get("affiliate_url") or "").strip()
+        if not link:
+            continue
+        low_link = link.lower()
+        if (c.get("_pid") and c["_pid"] in seen_pids) or low_link in seen_urls or low_link in seen_batch_urls:
+            continue
+        ok, _ = offer_matches_group(c, group)
+        if not ok:
+            continue
+        seen_batch_urls.add(low_link)
+        eligible.append(c)
+
+    ordered = _interleave_by_store(eligible)
+    chosen_list = ordered[:slots_needed]
+
+    warning = ""
+    if len(chosen_list) < slots_needed:
+        warning = (
+            f"Grupo '{group['name']}': apenas {len(chosen_list)} oferta(s) passaram nos filtros "
+            f"(faltavam {slots_needed} para completar a meta diária de {group['daily_limit']})."
+        )
+
+    utc_now = now_utc()
+    sp_now = utc_now.astimezone(SP_TZ)
+    sh, sm = _parse_hhmm(str(group.get("window_start") or "08:00"), 8, 0)
+    eh, em = _parse_hhmm(str(group.get("window_end") or "22:00"), 22, 0)
+    win_start_sp = sp_now.replace(hour=sh, minute=sm, second=0, microsecond=0)
+    win_end_sp = sp_now.replace(hour=eh, minute=em, second=0, microsecond=0)
+    min_gap = max(30, int(group.get("min_interval_minutes") or 45))
+
+    # Descobre último horário já ocupado no grupo (enviado ou pendente)
+    last_anchor_utc = utc_now
+    for ts in (stats.get("last_sent_at"), stats.get("next_scheduled_at")):
+        if ts:
+            dt = parse_iso_utc(ts)
+            if dt > last_anchor_utc:
+                last_anchor_utc = dt
+    for r in conn.execute(
+        "SELECT scheduled_for FROM scheduled_dispatches WHERE dispatch_group_id = ? AND status IN ('pending','pending_approval','sending') ORDER BY scheduled_for DESC LIMIT 1",
+        (gid,),
+    ).fetchall():
+        dt = parse_iso_utc(str(r["scheduled_for"] or ""))
+        if dt > last_anchor_utc:
+            last_anchor_utc = dt
+
+    cursor_sp = max(win_start_sp, last_anchor_utc.astimezone(SP_TZ))
+    if stats.get("last_sent_at") or stats.get("pending_count", 0) > 0:
+        cursor_sp = cursor_sp + timedelta(minutes=min_gap)
+
+    enqueued = 0
+    ttl_h = max(1, int(group.get("queue_ttl_hours") or 12))
+    status = "pending_approval" if group.get("approval_mode") == "manual" else "pending"
+
+    for cand in chosen_list:
+        jitter_min = jitter_fn() if jitter_fn else random.randint(-5, 5)
+        slot_sp = cursor_sp + timedelta(minutes=jitter_min)
+        if slot_sp < win_start_sp:
+            slot_sp = win_start_sp
+        if slot_sp >= win_end_sp:
+            # Move para a abertura da janela do dia seguinte
+            win_start_sp = win_start_sp + timedelta(days=1)
+            win_end_sp = win_end_sp + timedelta(days=1)
+            slot_sp = win_start_sp
+
+        sched_utc_iso = format_utc_iso(slot_sp.astimezone(timezone.utc))
+        exp_utc_iso = format_utc_iso((slot_sp + timedelta(hours=ttl_h)).astimezone(timezone.utc))
+        text = render_dispatch_template(str(group["template"]), cand)
+        idem_key = build_dispatch_idempotency_key("whatsapp_queue", sched_utc_iso, text)
+
+        dup = conn.execute(
+            "SELECT id FROM scheduled_dispatches WHERE idempotency_key = ? AND status != 'failed' LIMIT 1",
+            (idem_key,),
+        ).fetchone()
+        if dup:
+            cursor_sp = slot_sp + timedelta(minutes=min_gap)
+            continue
+
+        audit = _append_audit_entry(
+            "[]",
+            "new",
+            status,
+            origin="auto_fill",
+            reason=f"Grade automática do grupo '{group['name']}' (loja: {cand.get('store_key') or cand.get('platform')})",
+        )
+        conn.execute(
+            """
+            INSERT INTO scheduled_dispatches (
+                profile_id, product_id, dispatch_group_id, channel, target_group, origin, store_key,
+                payload_text, media_url, scheduled_for, expires_at, status, idempotency_key, audit_log_json, created_at
+            ) VALUES (?, ?, ?, 'whatsapp_queue', ?, 'auto_fill', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(group.get("profile_id") or 1),
+                cand.get("_pid"),
+                gid,
+                group["target_group"],
+                str(cand.get("store_key") or cand.get("platform") or "shopee"),
+                text,
+                str(cand.get("image_url") or ""),
+                sched_utc_iso,
+                exp_utc_iso,
+                status,
+                idem_key,
+                audit,
+                format_utc_iso(utc_now),
+            ),
+        )
+        enqueued += 1
+        cursor_sp = slot_sp + timedelta(minutes=min_gap)
+
+    if enqueued:
+        conn.commit()
+    return {"group_id": gid, "enqueued": enqueued, "warning": warning}
+
+
+def auto_fill_all_dispatch_groups(
+    conn: Any,
+    profile_id: int = 1,
+    group_id: Optional[int] = None,
+    jitter_fn: Optional[Any] = None,
+) -> Dict[str, Any]:
+    expire_stale_dispatches(conn)
+    if group_id:
+        rows = conn.execute(
+            "SELECT * FROM dispatch_groups WHERE id = ? AND enabled = 1", (group_id,)
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM dispatch_groups WHERE profile_id = ? AND enabled = 1 ORDER BY id ASC",
+            (profile_id,),
+        ).fetchall()
+
+    results: List[Dict[str, Any]] = []
+    warnings: List[str] = []
+    total_enqueued = 0
+    for r in rows:
+        grp = serialize_dispatch_group(r, conn)
+        res = auto_fill_dispatch_group(conn, grp, jitter_fn=jitter_fn)
+        results.append(res)
+        total_enqueued += int(res.get("enqueued") or 0)
+        if res.get("warning"):
+            warnings.append(str(res["warning"]))
+
+    return {
+        "ok": True,
+        "total_enqueued": total_enqueued,
+        "results": results,
+        "warnings": warnings,
+    }
+
+
+def build_daily_automation_summary(
+    conn: Any,
+    filter_warnings: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    sp_now = now_utc().astimezone(SP_TZ)
+    day_start_utc = sp_now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    rows = conn.execute(
+        "SELECT id, status, sent_at, created_at, error_message, target_group FROM scheduled_dispatches ORDER BY id DESC LIMIT 200"
+    ).fetchall()
+    sent_count = 0
+    failed_count = 0
+    expired_count = 0
+    pending_count = 0
+    pending_approval_count = 0
+    failures: List[Dict[str, Any]] = []
+
+    for r in rows:
+        st = str(r["status"] or "")
+        ref_dt = parse_iso_utc(str(r["sent_at"] or r["created_at"] or ""))
+        if st == "pending":
+            pending_count += 1
+        elif st == "pending_approval":
+            pending_approval_count += 1
+        elif ref_dt >= day_start_utc:
+            if st == "sent":
+                sent_count += 1
+            elif st == "failed":
+                failed_count += 1
+                failures.append({"id": r["id"], "group": r["target_group"], "reason": r["error_message"]})
+            elif st == "expired":
+                expired_count += 1
+
+    return {
+        "date_sp": sp_now.strftime("%Y-%m-%d"),
+        "generated_at_sp": sp_now.replace(microsecond=0).isoformat(),
+        "sent_count": sent_count,
+        "failed_count": failed_count,
+        "expired_count": expired_count,
+        "pending_count": pending_count,
+        "pending_approval_count": pending_approval_count,
+        "failures": failures[:10],
+        "filter_warnings": filter_warnings or [],
+    }

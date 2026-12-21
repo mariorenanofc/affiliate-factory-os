@@ -2334,6 +2334,44 @@ def toggle_automation_kill_switch(payload: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": True, "kill_switch": enabled}
 
 
+@app.post("/api/dispatch-groups/auto-fill")
+def auto_fill_dispatch_groups_endpoint(payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+    from app.services.dispatch_groups_service import auto_fill_all_dispatch_groups
+
+    if str(get_all_settings().get("automation_kill_switch") or "0") == "1":
+        raise HTTPException(status_code=503, detail="Kill Switch Global ativo: auto-preenchimento pausado.")
+    body = payload or {}
+    profile_id = int(body.get("profile_id") or 1)
+    group_id = int(body["group_id"]) if body.get("group_id") else None
+    conn = get_conn()
+    res = auto_fill_all_dispatch_groups(conn, profile_id=profile_id, group_id=group_id)
+    conn.close()
+    if res.get("warnings"):
+        update_settings({"automation_last_autofill_warnings": json.dumps(res["warnings"], ensure_ascii=False)})
+    return res
+
+
+@app.post("/api/dispatch-groups/{group_id}/auto-fill")
+def auto_fill_single_dispatch_group_endpoint(group_id: int) -> Dict[str, Any]:
+    return auto_fill_dispatch_groups_endpoint({"group_id": group_id})
+
+
+@app.get("/api/automation/daily-summary")
+def get_daily_automation_summary() -> Dict[str, Any]:
+    from app.services.dispatch_groups_service import build_daily_automation_summary
+
+    cfg = get_all_settings()
+    raw_w = str(cfg.get("automation_last_autofill_warnings") or "[]")
+    try:
+        w_list = json.loads(raw_w)
+    except Exception:
+        w_list = []
+    conn = get_conn()
+    summary = build_daily_automation_summary(conn, filter_warnings=w_list if isinstance(w_list, list) else [])
+    conn.close()
+    return summary
+
+
 @app.get("/api/dispatch-groups")
 def list_dispatch_groups(profile_id: int = Query(default=1)) -> Dict[str, Any]:
     from app.services.dispatch_groups_service import (
@@ -2549,7 +2587,7 @@ def preview_dispatch_group_template(payload: Dict[str, Any]) -> Dict[str, Any]:
     ).fetchone()
     if not prod_row:
         prod_row = conn.execute(
-            "SELECT title, price, original_price as normal_price, discount_pct, product_url as affiliate_url, store_key as platform FROM catalog_offers LIMIT 1"
+            "SELECT title, price, price_from as normal_price, discount_pct, product_url as affiliate_url, seller as platform FROM catalog_offers LIMIT 1"
         ).fetchone()
     conn.close()
 

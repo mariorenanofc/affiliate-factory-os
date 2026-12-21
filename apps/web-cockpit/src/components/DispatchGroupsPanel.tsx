@@ -55,6 +55,18 @@ interface PresetDef {
   template: string;
 }
 
+interface DailySummary {
+  date_sp: string;
+  generated_at_sp: string;
+  sent_count: number;
+  failed_count: number;
+  expired_count: number;
+  pending_count: number;
+  pending_approval_count: number;
+  failures: Array<{ id: number; group: string; reason: string }>;
+  filter_warnings: string[];
+}
+
 interface DispatchGroupsPanelProps {
   onNotify: (msg: string) => void;
   onQueueChanged: () => void;
@@ -91,19 +103,24 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
   const [template, setTemplate] = useState<string>(DEFAULT_TPL);
   const [previewText, setPreviewText] = useState<string>("");
   const [previewProd, setPreviewProd] = useState<string>("");
+  const [dailySummary, setDailySummary] = useState<DailySummary | null>(null);
 
   const loadGroups = useCallback(async () => {
     try {
-      const res = await apiFetch<{
-        items: DispatchGroupItem[];
-        presets: Record<string, PresetDef>;
-        allowed_template_vars: string[];
-        kill_switch: boolean;
-      }>("/api/dispatch-groups");
+      const [res, sumRes] = await Promise.all([
+        apiFetch<{
+          items: DispatchGroupItem[];
+          presets: Record<string, PresetDef>;
+          allowed_template_vars: string[];
+          kill_switch: boolean;
+        }>("/api/dispatch-groups"),
+        apiFetch<DailySummary>("/api/automation/daily-summary").catch(() => null),
+      ]);
       setGroups(res.items || []);
       setPresets(res.presets || {});
       setAllowedVars(res.allowed_template_vars || []);
       setKillSwitch(Boolean(res.kill_switch));
+      if (sumRes) setDailySummary(sumRes);
     } catch (err: unknown) {
       onNotify(extrairMensagemErro(err));
     } finally {
@@ -230,16 +247,73 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
             </div>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => void handleToggleKillSwitch()}
-          className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
-            killSwitch ? "bg-emerald-600 text-white" : "bg-red-600 text-white"
-          }`}
-        >
-          {killSwitch ? "Retomar Disparos" : "Pausar Tudo (Kill Switch)"}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                const res = await apiFetch<{ total_enqueued: number; warnings: string[] }>(
+                  "/api/dispatch-groups/auto-fill",
+                  { method: "POST", body: JSON.stringify({}) }
+                );
+                onNotify(
+                  `Grade montada: ${res.total_enqueued} oferta(s) enfileirada(s).${
+                    res.warnings?.length ? ` (${res.warnings[0]})` : ""
+                  }`
+                );
+                await loadGroups();
+                onQueueChanged();
+              } catch (err: unknown) {
+                onNotify(extrairMensagemErro(err));
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className="px-4 py-2 rounded-xl bg-orange-600 text-white text-xs font-bold cursor-pointer"
+          >
+            Montar Grade Automática Agora
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleToggleKillSwitch()}
+            className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+              killSwitch ? "bg-emerald-600 text-white" : "bg-red-600 text-white"
+            }`}
+          >
+            {killSwitch ? "Retomar Disparos" : "Pausar Tudo (Kill Switch)"}
+          </button>
+        </div>
       </div>
+
+      {/* Resumo Diário Automático */}
+      {dailySummary && (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-extrabold">
+              Resumo Diário da Automação ({dailySummary.date_sp})
+            </div>
+            <div className="flex flex-wrap gap-3 text-[11px]">
+              <span>Enviados: <strong className="text-emerald-500">{dailySummary.sent_count}</strong></span>
+              <span>Aguard. Aprovação: <strong className="text-amber-500">{dailySummary.pending_approval_count}</strong></span>
+              <span>Na Fila: <strong>{dailySummary.pending_count}</strong></span>
+              <span>Expirados: <strong>{dailySummary.expired_count}</strong></span>
+              <span>Falhas: <strong className="text-rose-500">{dailySummary.failed_count}</strong></span>
+            </div>
+          </div>
+          {dailySummary.filter_warnings.length > 0 && (
+            <div className="text-[11px] text-amber-500">
+              {dailySummary.filter_warnings.join(" • ")}
+            </div>
+          )}
+          {dailySummary.failures.length > 0 && (
+            <div className="text-[11px] text-rose-400">
+              Última falha (#{dailySummary.failures[0].id}): {dailySummary.failures[0].reason}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Lista de Grupos */}
       <div className="grid md:grid-cols-2 gap-4">
