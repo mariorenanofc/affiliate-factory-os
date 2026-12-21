@@ -365,11 +365,28 @@ document.addEventListener("DOMContentLoaded", () => {
     void updateCooldownBanner();
   });
 
+  async function getAuthHeaders(extra = {}) {
+    const st = await getStorage(["mcpToken"]);
+    const tok = String(st.mcpToken || "").trim();
+    return tok ? { ...extra, "X-MCP-Token": tok } : { ...extra };
+  }
+
+  const adminTokenInput = document.getElementById("adminTokenInput");
+  if (adminTokenInput) {
+    void getStorage(["mcpToken"]).then((st) => {
+      if (st.mcpToken) adminTokenInput.value = String(st.mcpToken);
+    });
+    adminTokenInput.addEventListener("change", () => {
+      void setStorage({ mcpToken: adminTokenInput.value.trim() });
+    });
+  }
+
   async function reportDispatchFailure(dispatchId, instanceId, errorMessage) {
     if (!dispatchId) return;
+    const headers = await getAuthHeaders({ "Content-Type": "application/json" });
     await fetch(`${API}/api/scheduler/${dispatchId}/fail`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({ instance_id: instanceId, error_message: errorMessage }),
     }).catch(() => {});
   }
@@ -408,29 +425,39 @@ document.addEventListener("DOMContentLoaded", () => {
     if (autoSend) {
       if (offer.dispatchId) {
         statusEl.textContent = "Validando janela, anti-ban e travando item no servidor...";
-        const claimRes = await fetch(`${API}/api/scheduler/${offer.dispatchId}/claim`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            instance_id: instanceId,
-            open_group_title: openGroupTitle,
-            force_early: forceEarly,
-            allow_no_image: allowNoImage,
-          }),
-        });
-        const claimJson = await claimRes.json().catch(() => ({}));
+        let claimRes;
+        let claimJson = {};
+        try {
+          const claimHeaders = await getAuthHeaders({ "Content-Type": "application/json" });
+          claimRes = await fetch(`${API}/api/scheduler/${offer.dispatchId}/claim`, {
+            method: "POST",
+            headers: claimHeaders,
+            body: JSON.stringify({
+              instance_id: instanceId,
+              open_group_title: openGroupTitle,
+              force_early: forceEarly,
+              allow_no_image: allowNoImage,
+            }),
+          });
+          claimJson = await claimRes.json().catch(() => ({}));
+        } catch (netErr) {
+          statusEl.textContent = `Falha de rede ao travar item no servidor: ${netErr?.message || netErr}. Tente novamente.`;
+          void loadReadyOffers();
+          return;
+        }
         if (!claimRes.ok) {
           statusEl.textContent =
             claimJson.detail ||
-            `Servidor reiniciando ou indisponível (HTTP ${claimRes.status}). Aguarde 30s e tente novamente.`;
+            `Erro no servidor (HTTP ${claimRes.status}). Item NÃO marcado como enviado — tente novamente.`;
           void loadReadyOffers();
           return;
         }
         claimed = true;
-        heartbeatTimer = window.setInterval(() => {
+        heartbeatTimer = window.setInterval(async () => {
+          const hbHeaders = await getAuthHeaders({ "Content-Type": "application/json" });
           void fetch(`${API}/api/scheduler/${offer.dispatchId}/heartbeat`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: hbHeaders,
             body: JSON.stringify({ instance_id: instanceId }),
           }).catch(() => {});
         }, 45000);
@@ -483,14 +510,31 @@ document.addEventListener("DOMContentLoaded", () => {
         void loadReadyOffers();
         return;
       }
-      await setStorage({ lastWaSentAt: Date.now() });
       if (offer.dispatchId) {
-        await fetch(`${API}/api/scheduler/${offer.dispatchId}/mark-sent`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ instance_id: instanceId, confirmed_dom: true }),
-        }).catch(() => {});
+        let markRes;
+        let markJson = {};
+        try {
+          const markHeaders = await getAuthHeaders({ "Content-Type": "application/json" });
+          markRes = await fetch(`${API}/api/scheduler/${offer.dispatchId}/mark-sent`, {
+            method: "POST",
+            headers: markHeaders,
+            body: JSON.stringify({ instance_id: instanceId, confirmed_dom: true }),
+          });
+          markJson = await markRes.json().catch(() => ({}));
+        } catch (netErr) {
+          statusEl.textContent = `Erro de rede ao confirmar envio no servidor: ${netErr?.message || netErr}. Tente novamente.`;
+          void loadReadyOffers();
+          return;
+        }
+        if (!markRes.ok) {
+          statusEl.textContent =
+            markJson.detail ||
+            `Erro do servidor ao confirmar envio (HTTP ${markRes.status}). O item NÃO foi marcado como enviado.`;
+          void loadReadyOffers();
+          return;
+        }
       }
+      await setStorage({ lastWaSentAt: Date.now() });
       if (offer.productId) {
         const st = await getStorage(["waSentProductIds"]);
         const sentIds = Array.isArray(st.waSentProductIds) ? st.waSentProductIds : [];
@@ -498,7 +542,11 @@ document.addEventListener("DOMContentLoaded", () => {
           sentIds.push(offer.productId);
           await setStorage({ waSentProductIds: sentIds });
         }
-        await fetch(`${API}/api/products/${offer.productId}/mark-whatsapp-sent`, { method: "POST" }).catch(() => {});
+        const prodHeaders = await getAuthHeaders();
+        await fetch(`${API}/api/products/${offer.productId}/mark-whatsapp-sent`, {
+          method: "POST",
+          headers: prodHeaders,
+        }).catch(() => {});
       }
       statusEl.textContent = res.withImage
         ? "Foto + legenda confirmadas no grupo! Item marcado como enviado."
@@ -517,9 +565,10 @@ document.addEventListener("DOMContentLoaded", () => {
   async function loadReadyOffers() {
     waQueueList.innerHTML = '<div class="box">Buscando ofertas prontas...</div>';
     try {
+      const authHeaders = await getAuthHeaders();
       const [schedRes, prodRes] = await Promise.all([
-        fetch(`${API}/api/scheduler`),
-        fetch(`${API}/api/products`),
+        fetch(`${API}/api/scheduler`, { headers: authHeaders }),
+        fetch(`${API}/api/products`, { headers: authHeaders }),
       ]);
       const schedData = schedRes.ok ? await schedRes.json() : { upcoming: [], sent: [], antiban: null };
       if (schedData.antiban) {

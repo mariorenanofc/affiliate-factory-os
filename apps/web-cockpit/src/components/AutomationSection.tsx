@@ -839,7 +839,9 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
                         />
                         <span>
                           {d.status === "sent"
-                            ? "Enviado"
+                            ? d.origin === "manual_direct"
+                              ? "Publicado manualmente"
+                              : "Enviado"
                             : d.status === "expired"
                             ? "Expirado (TTL)"
                             : "Falhou"}

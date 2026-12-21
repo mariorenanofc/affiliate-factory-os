@@ -4211,20 +4211,20 @@ export default function AffiliateGuidedCockpit() {
 
                       <div>
                         <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                          Etiqueta de Afiliado Mercado Livre
+                          Mercado Livre Access Token (MELI_ACCESS_TOKEN)
                         </label>
                         <input
                           type={revealKeys ? "text" : "password"}
                           autoComplete="off"
                           disabled={!editingKeys}
-                          value={settingsForm.meli_affiliate_tag || ""}
+                          value={settingsForm.meli_access_token || ""}
                           onChange={(e) =>
                             setSettingsForm({
                               ...settingsForm,
-                              meli_affiliate_tag: e.target.value,
+                              meli_access_token: e.target.value,
                             })
                           }
-                          placeholder="Identificador matt_tool"
+                          placeholder="APP_USR-... (ativa busca e preços ao vivo no ML)"
                           className="w-full bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm disabled:opacity-70 disabled:cursor-not-allowed"
                         />
                       </div>

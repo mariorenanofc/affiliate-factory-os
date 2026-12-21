@@ -1,0 +1,208 @@
+import asyncio
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+os.environ["DATABASE_URL"] = ""
+os.environ["POSTGRES_URL"] = ""
+os.environ["MCP_ACCESS_TOKEN"] = "test-admin-token"
+os.environ["MEDIA_WORKER_SECRET"] = "test-worker-secret"
+
+import app.database as db_mod
+
+_TMP_DIR = tempfile.TemporaryDirectory()
+db_mod.DB_PATH = Path(_TMP_DIR.name) / "test_pendencias_21_12.db"
+db_mod._get_database_url = lambda: ""
+db_mod.is_postgres = lambda: False
+db_mod.init_db()
+
+from app.main import app
+from app.services.mcp_server import handle_mcp_jsonrpc
+from app.services.scheduler_service import seed_initial_manual_publications
+
+client = TestClient(app, headers={"X-MCP-Token": "test-admin-token"})
+unauth_client = TestClient(app)
+
+
+def reset_db():
+    conn = db_mod.get_conn()
+    conn.execute("DELETE FROM agent_task_messages")
+    conn.execute("DELETE FROM agent_tasks")
+    conn.execute("DELETE FROM scheduled_dispatches")
+    conn.execute("DELETE FROM settings WHERE key IN ('automation_kill_switch', 'meli_affiliate_tag', 'meli_access_token')")
+    conn.commit()
+    conn.close()
+
+
+def test_item8_agent_bridge_flow_and_auth():
+    reset_db()
+    # Sem token = 401
+    assert unauth_client.get("/api/agent-tasks").status_code == 401
+    assert unauth_client.post("/api/agent-tasks", json={"title": "Teste"}).status_code == 401
+
+    # Cria tarefa sem acceptance_criteria
+    r = client.post(
+        "/api/agent-tasks",
+        json={"title": "Validar fluxo", "description": "Detalhes", "priority": "P0"},
+    )
+    assert r.status_code == 200
+    tid = r.json()["item"]["id"]
+
+    # Não pode entrar em building sem acceptance_criteria
+    bad_b = client.patch(f"/api/agent-tasks/{tid}", json={"status": "building"})
+    assert bad_b.status_code == 400
+
+    # Não pode entrar em blocked sem blocked_reason
+    bad_blk = client.patch(f"/api/agent-tasks/{tid}", json={"status": "blocked"})
+    assert bad_blk.status_code == 400
+
+    # Dúvida + segredo bloqueado
+    sec = client.post(
+        f"/api/agent-tasks/{tid}/messages",
+        json={"author": "dev_agent", "message": "Token AIzaSyDummySecretKey123456789012345"},
+    )
+    assert sec.status_code == 400
+
+    m1 = client.post(
+        f"/api/agent-tasks/{tid}/messages",
+        json={"author": "dev_agent", "message": "Qual critério exato?"},
+    )
+    assert m1.status_code == 200
+    client.patch(f"/api/agent-tasks/{tid}", json={"status": "questions"})
+
+    # Preenche critério e avança para building -> to_validate via MCP
+    ok_b = client.patch(
+        f"/api/agent-tasks/{tid}",
+        json={"status": "building", "acceptance_criteria": "Retornar 401 sem token"},
+    )
+    assert ok_b.status_code == 200 and ok_b.json()["item"]["status"] == "building"
+
+    mcp_res = asyncio.run(
+        handle_mcp_jsonrpc(
+            {
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "update_agent_task_status",
+                    "arguments": {"task_id": tid, "status": "to_validate", "commit_sha": "abc1234"},
+                },
+            }
+        )
+    )
+    payload = json.loads(mcp_res["result"]["content"][0]["text"])
+    assert payload["item"]["status"] == "to_validate"
+    assert payload["item"]["commit_sha"] == "abc1234"
+
+
+def test_item1_register_published_seed_and_7d_dedupe():
+    reset_db()
+    assert unauth_client.post("/api/scheduler/register-published", json={"payload_text": "x"}).status_code == 401
+
+    res = client.post(
+        "/api/scheduler/register-published",
+        json={
+            "channel": "whatsapp_queue",
+            "target_group": "Achadinhos & Ofertas VIP",
+            "payload_text": "Fone Bluetooth Gamer Amby R$ 25,99",
+            "product_url": "https://meli.la/2r249Ds",
+            "published_at": "2026-12-21T13:39:00-03:00",
+            "source": "manual_direct",
+            "idempotency_key": "pub-2026-12-21-fone-ml",
+        },
+    )
+    assert res.status_code == 200
+    assert res.json()["status"] == "sent"
+    assert res.json()["deduplicated"] is False
+
+    # Repetir a chave não duplica
+    res_dup = client.post(
+        "/api/scheduler/register-published",
+        json={
+            "channel": "whatsapp_queue",
+            "target_group": "Achadinhos & Ofertas VIP",
+            "payload_text": "Fone Bluetooth Gamer Amby R$ 25,99",
+            "product_url": "https://meli.la/2r249Ds",
+            "published_at": "2026-12-21T13:39:00-03:00",
+            "source": "manual_direct",
+            "idempotency_key": "pub-2026-12-21-fone-ml",
+        },
+    )
+    assert res_dup.status_code == 200 and res_dup.json()["deduplicated"] is True
+
+    # Não entrou na fila upcoming
+    sched = client.get("/api/scheduler").json()
+    assert len(sched["upcoming"]) == 0
+    assert len(sched["sent"]) == 1
+    assert sched["sent"][0]["origin"] == "manual_direct"
+
+    # Tentar agendar o mesmo link em schedule_dispatch bloqueia por dedupe 7d
+    dup_sched = client.post(
+        "/api/scheduler",
+        json={
+            "channel": "whatsapp_queue",
+            "target_group": "Achadinhos & Ofertas VIP",
+            "payload_text": "Outro texto com https://meli.la/2r249Ds",
+            "scheduled_for": "2099-01-01T15:00:00-03:00",
+        },
+    )
+    assert dup_sched.status_code == 409
+
+    # Seed inicial dos 7 itens é idempotente
+    conn = db_mod.get_conn()
+    added1 = seed_initial_manual_publications(conn)
+    added2 = seed_initial_manual_publications(conn)
+    conn.close()
+    assert added1 == 6  # 1 dos 7 já tinha sido inserido acima (pub-2026-12-21-fone-ml)
+    assert added2 == 0
+
+
+def test_item6_media_worker_middleware_rejects_fast_without_token():
+    os.environ["MEDIA_WORKER_URL"] = "https://worker-inexistente.invalid"
+    try:
+        r = unauth_client.post("/api/videos/download-url", json={"url": "https://tiktok.com/@a/video/1"})
+        assert r.status_code == 401
+    finally:
+        os.environ.pop("MEDIA_WORKER_URL", None)
+
+
+def test_item5_ml_generate_promotion_fails_without_tag_or_real_price():
+    reset_db()
+    import app.services.mcp_server as mcp_mod
+
+    orig_inspect = mcp_mod.inspect_product_url
+
+    async def fake_inspect_no_tag(url, **kwargs):
+        return await orig_inspect(url, **kwargs)
+
+    # Sem tag ML configurada -> erro explícito (nunca retorna link direto)
+    res_no_tag = asyncio.run(
+        handle_mcp_jsonrpc(
+            {
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "generate_promotion",
+                    "arguments": {"url": "https://www.mercadolivre.com.br/produto-teste/p/MLB12345678"},
+                },
+            }
+        )
+    )
+    assert res_no_tag["result"].get("isError") is True
+    err_data = json.loads(res_no_tag["result"]["content"][0]["text"])
+    assert err_data["ok"] is False
+
+
+if __name__ == "__main__":
+    test_item8_agent_bridge_flow_and_auth()
+    test_item1_register_published_seed_and_7d_dedupe()
+    test_item6_media_worker_middleware_rejects_fast_without_token()
+    test_item5_ml_generate_promotion_fails_without_tag_or_real_price()
+    print("ALL 21/12 PENDENCIAS TESTS PASSED!")

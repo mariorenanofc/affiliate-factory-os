@@ -307,6 +307,155 @@ def auto_heal_whatsapp_queue(conn: Any) -> int:
     return healed
 
 
+def register_published_dispatch(
+    conn: Any,
+    *,
+    channel: str = "whatsapp_queue",
+    target_group: str = "Achadinhos & Ofertas VIP",
+    payload_text: str = "",
+    media_url: str = "",
+    product_url: str = "",
+    published_at: str = "",
+    source: str = "manual_direct",
+    idempotency_key: str = "",
+    profile_id: int = 1,
+    note: str = "",
+) -> Dict[str, Any]:
+    clean_channel = "whatsapp_queue" if channel == "whatsapp_queue" else "telegram"
+    clean_group = str(target_group or "Achadinhos & Ofertas VIP").strip()
+    clean_text = str(payload_text or "").strip()
+    clean_url = str(product_url or "").strip()
+    if clean_url and clean_url not in clean_text:
+        clean_text = f"{clean_text}\n👉 {clean_url}".strip() if clean_text else clean_url
+    if not clean_text:
+        raise ValueError("Informe payload_text ou product_url para registrar a publicação.")
+
+    pub_utc = format_utc_iso(parse_iso_utc(published_at)) if published_at else format_utc_iso(now_utc())
+    idem = build_dispatch_idempotency_key(clean_channel, pub_utc, clean_text, idempotency_key)
+
+    existing = conn.execute(
+        "SELECT id FROM scheduled_dispatches WHERE idempotency_key = ? LIMIT 1",
+        (idem,),
+    ).fetchone()
+    if existing:
+        return {"ok": True, "dispatch_id": int(existing["id"]), "deduplicated": True, "status": "sent"}
+
+    resolved_pid, resolved_media, resolved_group = resolve_dispatch_assets(
+        conn,
+        product_id=None,
+        payload_text=clean_text,
+        media_url=str(media_url or "").strip(),
+        target_group=clean_group,
+        channel=clean_channel,
+    )
+    clean_source = str(source or "manual_direct").strip()[:40] or "manual_direct"
+    store_key = "mercadolivre" if ("meli.la" in clean_text.lower() or "mercadolivre" in clean_text.lower()) else "shopee"
+    audit_reason = note or f"Registrado como publicado fora da plataforma ({clean_source})"
+    audit_json = _append_audit_entry("[]", "new", "sent", origin=clean_source, reason=audit_reason)
+    now_iso = format_utc_iso(now_utc())
+
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO scheduled_dispatches (
+            profile_id, product_id, channel, target_group, origin, store_key,
+            payload_text, media_url, scheduled_for, status, sent_at,
+            idempotency_key, audit_log_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'sent', ?, ?, ?, ?)
+        """,
+        (
+            int(profile_id or 1),
+            resolved_pid,
+            clean_channel,
+            resolved_group or clean_group,
+            clean_source,
+            store_key,
+            clean_text[:2000],
+            resolved_media,
+            pub_utc,
+            pub_utc,
+            idem,
+            audit_json,
+            now_iso,
+        ),
+    )
+    did = int(cur.lastrowid)
+    conn.commit()
+    return {"ok": True, "dispatch_id": did, "deduplicated": False, "status": "sent"}
+
+
+INITIAL_MANUAL_PUBLICATIONS_2026_12_21 = [
+    {
+        "published_at": "2026-12-21T11:19:00-03:00",
+        "payload_text": "Balança Digital 10KG R$ 45,90",
+        "product_url": "https://s.shopee.com.br/6VQIrhkB07",
+        "idempotency_key": "pub-2026-12-21-balanca",
+        "note": "Importação inicial grupo #001 (21/12/2026)",
+    },
+    {
+        "published_at": "2026-12-21T12:04:00-03:00",
+        "payload_text": "Quadro safari a partir de R$ 18,00",
+        "product_url": "https://s.shopee.com.br/50bZgt06lt",
+        "idempotency_key": "pub-2026-12-21-quadro",
+        "note": "Importação inicial grupo #001 (21/12/2026)",
+    },
+    {
+        "published_at": "2026-12-21T13:39:00-03:00",
+        "payload_text": "Fone Bluetooth Gamer Amby R$ 25,99",
+        "product_url": "https://meli.la/2r249Ds",
+        "idempotency_key": "pub-2026-12-21-fone-ml",
+        "note": "Importação inicial grupo #001 (21/12/2026)",
+    },
+    {
+        "published_at": "2026-12-21T14:00:00-03:00",
+        "payload_text": "Tênis Fila Speed Lite R$ 199,99",
+        "product_url": "https://meli.la/274iaAu",
+        "idempotency_key": "pub-2026-12-21-tenis-ml",
+        "note": "Importação inicial grupo #001 (horário a confirmar)",
+    },
+    {
+        "published_at": "2026-12-21T14:01:00-03:00",
+        "payload_text": "Kit Leite de Colônia 3un R$ 39,87",
+        "product_url": "https://s.shopee.com.br/9AR8eV772s",
+        "idempotency_key": "pub-2026-12-21-leite",
+        "note": "Importação inicial grupo #001 (horário a confirmar)",
+    },
+    {
+        "published_at": "2026-12-21T14:02:00-03:00",
+        "payload_text": "Máscara Bio Extratus R$ 74,90",
+        "product_url": "https://s.shopee.com.br/5frEtDnzM1",
+        "idempotency_key": "pub-2026-12-21-mascara",
+        "note": "Importação inicial grupo #001 (horário a confirmar)",
+    },
+    {
+        "published_at": "2026-12-21T14:03:00-03:00",
+        "payload_text": "Indicação de amigos (rotador)",
+        "product_url": "https://affiliatefactory.vercel.app/g/ofertas-vip",
+        "idempotency_key": "pub-2026-12-21-indicacao",
+        "note": "Importação inicial grupo #001 (horário a confirmar)",
+    },
+]
+
+
+def seed_initial_manual_publications(conn: Any) -> int:
+    inserted = 0
+    for item in INITIAL_MANUAL_PUBLICATIONS_2026_12_21:
+        res = register_published_dispatch(
+            conn,
+            channel="whatsapp_queue",
+            target_group="Achadinhos & Ofertas VIP",
+            payload_text=item["payload_text"],
+            product_url=item["product_url"],
+            published_at=item["published_at"],
+            source="manual_direct",
+            idempotency_key=item["idempotency_key"],
+            note=item["note"],
+        )
+        if not res.get("deduplicated"):
+            inserted += 1
+    return inserted
+
+
 async def resolve_media_via_inspect(payload_text: str, cfg: Optional[Dict[str, str]] = None) -> str:
     """Fallback: extrai o link da oferta no texto e consulta inspect_product_url para obter image_url."""
     urls = re.findall(r"https?://[^\s]+", payload_text or "")
@@ -351,3 +500,152 @@ async def auto_heal_whatsapp_queue_async(conn: Any, cfg: Optional[Dict[str, str]
     if healed:
         conn.commit()
     return healed
+
+
+def register_published_dispatch(
+    conn: Any,
+    *,
+    channel: str = "whatsapp_queue",
+    target_group: str = "Achadinhos & Ofertas VIP",
+    payload_text: str = "",
+    media_url: str = "",
+    product_url: str = "",
+    published_at: str = "",
+    source: str = "manual_direct",
+    idempotency_key: str = "",
+    profile_id: int = 1,
+    note: str = "",
+) -> Dict[str, Any]:
+    clean_channel = "whatsapp_queue" if channel == "whatsapp_queue" else "telegram"
+    clean_group = str(target_group or "Achadinhos & Ofertas VIP").strip()
+    clean_text = str(payload_text or "").strip()
+    clean_url = str(product_url or "").strip()
+    if clean_url and clean_url not in clean_text:
+        clean_text = f"{clean_text}\n👉 {clean_url}".strip() if clean_text else clean_url
+    if not clean_text:
+        raise ValueError("Informe payload_text ou product_url para registrar a publicação.")
+
+    pub_utc = format_utc_iso(parse_iso_utc(published_at)) if published_at else format_utc_iso(now_utc())
+    idem = build_dispatch_idempotency_key(clean_channel, pub_utc, clean_text, idempotency_key)
+
+    existing = conn.execute(
+        "SELECT id FROM scheduled_dispatches WHERE idempotency_key = ? LIMIT 1",
+        (idem,),
+    ).fetchone()
+    if existing:
+        return {"ok": True, "dispatch_id": int(existing["id"]), "deduplicated": True, "status": "sent"}
+
+    resolved_pid, resolved_media, resolved_group = resolve_dispatch_assets(
+        conn,
+        product_id=None,
+        payload_text=clean_text,
+        media_url=str(media_url or "").strip(),
+        target_group=clean_group,
+        channel=clean_channel,
+    )
+    clean_source = str(source or "manual_direct").strip()[:40] or "manual_direct"
+    store_key = "mercadolivre" if ("meli.la" in clean_text.lower() or "mercadolivre" in clean_text.lower()) else "shopee"
+    audit_reason = note or f"Registrado como publicado fora da plataforma ({clean_source})"
+    audit_json = _append_audit_entry("[]", "new", "sent", origin=clean_source, reason=audit_reason)
+    now_iso = format_utc_iso(now_utc())
+
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO scheduled_dispatches (
+            profile_id, product_id, channel, target_group, origin, store_key,
+            payload_text, media_url, scheduled_for, status, sent_at,
+            idempotency_key, audit_log_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'sent', ?, ?, ?, ?)
+        """,
+        (
+            int(profile_id or 1),
+            resolved_pid,
+            clean_channel,
+            resolved_group or clean_group,
+            clean_source,
+            store_key,
+            clean_text[:2000],
+            resolved_media,
+            pub_utc,
+            pub_utc,
+            idem,
+            audit_json,
+            now_iso,
+        ),
+    )
+    did = int(cur.lastrowid)
+    conn.commit()
+    return {"ok": True, "dispatch_id": did, "deduplicated": False, "status": "sent"}
+
+
+INITIAL_MANUAL_PUBLICATIONS_2026_12_21 = [
+    {
+        "published_at": "2026-12-21T11:19:00-03:00",
+        "payload_text": "Balança Digital 10KG R$ 45,90",
+        "product_url": "https://s.shopee.com.br/6VQIrhkB07",
+        "idempotency_key": "pub-2026-12-21-balanca",
+        "note": "Importação inicial grupo #001 (21/12/2026)",
+    },
+    {
+        "published_at": "2026-12-21T12:04:00-03:00",
+        "payload_text": "Quadro safari a partir de R$ 18,00",
+        "product_url": "https://s.shopee.com.br/50bZgt06lt",
+        "idempotency_key": "pub-2026-12-21-quadro",
+        "note": "Importação inicial grupo #001 (21/12/2026)",
+    },
+    {
+        "published_at": "2026-12-21T13:39:00-03:00",
+        "payload_text": "Fone Bluetooth Gamer Amby R$ 25,99",
+        "product_url": "https://meli.la/2r249Ds",
+        "idempotency_key": "pub-2026-12-21-fone-ml",
+        "note": "Importação inicial grupo #001 (21/12/2026)",
+    },
+    {
+        "published_at": "2026-12-21T14:00:00-03:00",
+        "payload_text": "Tênis Fila Speed Lite R$ 199,99",
+        "product_url": "https://meli.la/274iaAu",
+        "idempotency_key": "pub-2026-12-21-tenis-ml",
+        "note": "Importação inicial grupo #001 (horário a confirmar)",
+    },
+    {
+        "published_at": "2026-12-21T14:01:00-03:00",
+        "payload_text": "Kit Leite de Colônia 3un R$ 39,87",
+        "product_url": "https://s.shopee.com.br/9AR8eV772s",
+        "idempotency_key": "pub-2026-12-21-leite",
+        "note": "Importação inicial grupo #001 (horário a confirmar)",
+    },
+    {
+        "published_at": "2026-12-21T14:02:00-03:00",
+        "payload_text": "Máscara Bio Extratus R$ 74,90",
+        "product_url": "https://s.shopee.com.br/5frEtDnzM1",
+        "idempotency_key": "pub-2026-12-21-mascara",
+        "note": "Importação inicial grupo #001 (horário a confirmar)",
+    },
+    {
+        "published_at": "2026-12-21T14:03:00-03:00",
+        "payload_text": "Indicação de amigos (rotador)",
+        "product_url": "https://affiliatefactory.vercel.app/g/ofertas-vip",
+        "idempotency_key": "pub-2026-12-21-indicacao",
+        "note": "Importação inicial grupo #001 (horário a confirmar)",
+    },
+]
+
+
+def seed_initial_manual_publications(conn: Any) -> int:
+    inserted = 0
+    for item in INITIAL_MANUAL_PUBLICATIONS_2026_12_21:
+        res = register_published_dispatch(
+            conn,
+            channel="whatsapp_queue",
+            target_group="Achadinhos & Ofertas VIP",
+            payload_text=item["payload_text"],
+            product_url=item["product_url"],
+            published_at=item["published_at"],
+            source="manual_direct",
+            idempotency_key=item["idempotency_key"],
+            note=item["note"],
+        )
+        if not res.get("deduplicated"):
+            inserted += 1
+    return inserted

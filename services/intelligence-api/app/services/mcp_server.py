@@ -34,7 +34,7 @@ MCP_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "schedule_dispatch",
-        "description": "Agenda o envio de uma oferta ou texto para a fila do Telegram ou WhatsApp com idempotência e resolução automática de mídia/grupo.",
+        "description": "Agenda o envio de uma oferta ou texto para a fila do Telegram ou WhatsApp com idempotência, dedupe de 7 dias e resolução automática de mídia/grupo.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -51,9 +51,81 @@ MCP_TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "register_published",
+        "description": "Registra uma publicação já feita fora da plataforma direto no histórico (status sent) e ativa dedupe de 7 dias, sem entrar na fila de envio.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "channel": {"type": "string", "enum": ["telegram", "whatsapp_queue"], "default": "whatsapp_queue"},
+                "target_group": {"type": "string", "default": "Achadinhos & Ofertas VIP"},
+                "payload_text": {"type": "string"},
+                "media_url": {"type": "string"},
+                "product_url": {"type": "string"},
+                "published_at": {"type": "string", "description": "ISO 8601 com fuso (ex: 2026-12-21T13:39:00-03:00)"},
+                "source": {"type": "string", "default": "manual_direct"},
+                "idempotency_key": {"type": "string"},
+            },
+            "required": ["payload_text"],
+        },
+    },
+    {
         "name": "get_reports_summary",
         "description": "Retorna resumo de produtos cadastrados, vídeos gerados, publicados e visualizações totais.",
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "create_agent_task",
+        "description": "Cria uma tarefa na ponte Muse ↔ Agente Desenvolvedor.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string"},
+                "description": {"type": "string"},
+                "acceptance_criteria": {"type": "string"},
+                "priority": {"type": "string", "enum": ["P0", "P1", "P2"], "default": "P1"},
+                "created_by": {"type": "string", "enum": ["muse", "dev_agent", "owner"], "default": "muse"},
+            },
+            "required": ["title"],
+        },
+    },
+    {
+        "name": "list_agent_tasks",
+        "description": "Lista tarefas da ponte Muse ↔ Agente Desenvolvedor (opcionalmente filtradas por status).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "description": "Ex: open,questions,building,to_validate,adjustments,done,blocked"},
+            },
+        },
+    },
+    {
+        "name": "comment_agent_task",
+        "description": "Adiciona mensagem imutável (muse, dev_agent ou owner) em uma tarefa da ponte.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "integer"},
+                "author": {"type": "string", "enum": ["muse", "dev_agent", "owner"], "default": "muse"},
+                "message": {"type": "string"},
+            },
+            "required": ["task_id", "message"],
+        },
+    },
+    {
+        "name": "update_agent_task_status",
+        "description": "Atualiza o status da tarefa na ponte (open → questions → building → to_validate → adjustments → done | blocked).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "integer"},
+                "status": {"type": "string", "enum": ["open", "questions", "building", "to_validate", "adjustments", "done", "blocked"]},
+                "blocked_reason": {"type": "string"},
+                "acceptance_criteria": {"type": "string"},
+                "commit_sha": {"type": "string"},
+                "actor": {"type": "string", "enum": ["muse", "dev_agent", "owner"], "default": "muse"},
+            },
+            "required": ["task_id", "status"],
+        },
     },
 ]
 
@@ -88,7 +160,43 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
                 url,
                 app_id=cfg.get("shopee_app_id", ""),
                 app_secret=cfg.get("shopee_app_secret", ""),
+                amazon_tag=cfg.get("amazon_tag", ""),
+                meli_tag=cfg.get("meli_affiliate_tag", ""),
+                meli_access_token=cfg.get("meli_access_token", ""),
             )
+            if info.get("affiliate_conversion_error") or (info.get("platform") == "mercadolivre" and not info.get("affiliate_url")):
+                err_msg = str(
+                    info.get("affiliate_conversion_error")
+                    or "Não foi possível converter a URL do Mercado Livre em link de afiliado."
+                )
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [{"type": "text", "text": json.dumps({"ok": False, "error": err_msg}, ensure_ascii=False)}],
+                        "isError": True,
+                    },
+                }
+            if info.get("platform") == "mercadolivre" and not info.get("price_found"):
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {
+                                        "ok": False,
+                                        "error": "Não foi possível confirmar o preço real do Mercado Livre (configure MELI_ACCESS_TOKEN ou informe link com MLB ID válido).",
+                                    },
+                                    ensure_ascii=False,
+                                ),
+                            }
+                        ],
+                        "isError": True,
+                    },
+                }
             asset = await generate_story_asset(
                 product_id=0,
                 title=str(info.get("title") or "Produto"),
@@ -106,8 +214,10 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
                             "type": "text",
                             "text": json.dumps(
                                 {
+                                    "ok": True,
                                     "title": info.get("title"),
                                     "price": info.get("price"),
+                                    "affiliate_url": info.get("affiliate_url"),
                                     "commission_rate": info.get("commission_rate"),
                                     "story_url": asset["story_url"],
                                     "dispatch_text": asset["dispatch_text"],
@@ -190,6 +300,32 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
                 target_group=req_group,
                 channel=channel,
             )
+            if channel == "whatsapp_queue" and not args.get("skip_dedupe"):
+                import re as _re
+                from app.services.dispatch_groups_service import _collect_group_dedupe
+
+                _, seen_urls = _collect_group_dedupe(conn, resolved_group or "Achadinhos & Ofertas VIP", 7)
+                for u in _re.findall(r"https?://[^\s]+", text):
+                    if u.rstrip(".,);!").lower() in seen_urls:
+                        conn.close()
+                        return {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": {
+                                "content": [
+                                    {
+                                        "type": "text",
+                                        "text": json.dumps(
+                                            {
+                                                "ok": False,
+                                                "deduplicated_7d": True,
+                                                "detail": "Link já publicado ou agendado neste grupo nos últimos 7 dias.",
+                                            }
+                                        ),
+                                    }
+                                ]
+                            },
+                        }
             media_source = "explicit" if req_media else ("catalog_or_product" if resolved_media else "none")
             if not resolved_media:
                 resolved_media = await resolve_media_via_inspect(text, cfg)
@@ -234,6 +370,30 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
                 },
             }
 
+        if tool_name == "register_published":
+            from app.services.scheduler_service import register_published_dispatch
+
+            conn = get_conn()
+            try:
+                res_pub = register_published_dispatch(
+                    conn,
+                    channel=str(args.get("channel") or "whatsapp_queue"),
+                    target_group=str(args.get("target_group") or "Achadinhos & Ofertas VIP"),
+                    payload_text=str(args.get("payload_text") or ""),
+                    media_url=str(args.get("media_url") or ""),
+                    product_url=str(args.get("product_url") or ""),
+                    published_at=str(args.get("published_at") or ""),
+                    source=str(args.get("source") or "manual_direct"),
+                    idempotency_key=str(args.get("idempotency_key") or ""),
+                )
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"content": [{"type": "text", "text": json.dumps(res_pub, ensure_ascii=False)}]},
+                }
+            finally:
+                conn.close()
+
         if tool_name == "get_reports_summary":
             conn = get_conn()
             p_cnt = conn.execute("SELECT COUNT(*) as c FROM products").fetchone()["c"]
@@ -260,6 +420,65 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
                     ]
                 },
             }
+
+        if tool_name in ("create_agent_task", "list_agent_tasks", "comment_agent_task", "update_agent_task_status"):
+            from app.services.agent_bridge_service import (
+                add_agent_task_message,
+                create_agent_task,
+                list_agent_tasks,
+                update_agent_task,
+            )
+
+            conn = get_conn()
+            try:
+                if tool_name == "create_agent_task":
+                    res_data: Any = {
+                        "ok": True,
+                        "item": create_agent_task(
+                            conn,
+                            title=str(args.get("title") or ""),
+                            description=str(args.get("description") or ""),
+                            acceptance_criteria=str(args.get("acceptance_criteria") or ""),
+                            priority=str(args.get("priority") or "P1"),
+                            created_by=str(args.get("created_by") or "muse"),
+                        ),
+                    }
+                elif tool_name == "list_agent_tasks":
+                    res_data = {
+                        "items": list_agent_tasks(
+                            conn, status=str(args.get("status") or "").strip() or None
+                        )
+                    }
+                elif tool_name == "comment_agent_task":
+                    res_data = {
+                        "ok": True,
+                        "message": add_agent_task_message(
+                            conn,
+                            task_id=int(args["task_id"]),
+                            author=str(args.get("author") or "muse"),
+                            message=str(args.get("message") or ""),
+                        ),
+                    }
+                else:
+                    res_data = {
+                        "ok": True,
+                        "item": update_agent_task(
+                            conn,
+                            task_id=int(args["task_id"]),
+                            status=args.get("status"),
+                            blocked_reason=args.get("blocked_reason"),
+                            acceptance_criteria=args.get("acceptance_criteria"),
+                            commit_sha=args.get("commit_sha"),
+                            actor=str(args.get("actor") or "muse"),
+                        ),
+                    }
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"content": [{"type": "text", "text": json.dumps(res_data, ensure_ascii=False)}]},
+                }
+            finally:
+                conn.close()
 
     return {
         "jsonrpc": "2.0",

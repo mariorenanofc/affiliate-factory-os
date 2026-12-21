@@ -112,6 +112,11 @@ async def _forward_heavy_media_to_worker(request: Request, call_next: Any) -> Re
     )
     if not is_heavy:
         return await call_next(request)
+    if path != "/api/media/gdrive/" and not path.startswith("/api/media/gdrive/"):
+        try:
+            _verify_worker_or_admin_token(request)
+        except HTTPException as auth_err:
+            return JSONResponse(status_code=auth_err.status_code, content={"detail": auth_err.detail})
     if worker_url.startswith("http") and request.url.hostname and request.url.hostname in worker_url:
         return await call_next(request)
 
@@ -133,9 +138,16 @@ async def _forward_heavy_media_to_worker(request: Request, call_next: Any) -> Re
     try:
         async with httpx.AsyncClient(timeout=240.0, follow_redirects=True) as client_http:
             if request.method in ("POST", "PUT", "PATCH"):
-                resp = await client_http.request(
-                    request.method, target, content=request.aiter_bytes(), headers=fwd_headers
-                )
+                ct = str(request.headers.get("content-type") or "").lower()
+                if "multipart/form-data" in ct:
+                    resp = await client_http.request(
+                        request.method, target, content=request.aiter_bytes(), headers=fwd_headers
+                    )
+                else:
+                    raw_body = await request.body()
+                    resp = await client_http.request(
+                        request.method, target, content=raw_body, headers=fwd_headers
+                    )
             else:
                 resp = await client_http.request(request.method, target, headers=fwd_headers)
         return Response(
@@ -165,6 +177,14 @@ async def _automation_scheduler_loop() -> None:
 @app.on_event("startup")
 async def _startup_background_services() -> None:
     global _scheduler_task
+    try:
+        from app.services.scheduler_service import seed_initial_manual_publications
+
+        conn = get_conn()
+        seed_initial_manual_publications(conn)
+        conn.close()
+    except Exception:
+        pass
     await asyncio.to_thread(ensure_ollama_running)
     if _scheduler_task is None or _scheduler_task.done():
         _scheduler_task = asyncio.create_task(_automation_scheduler_loop())
@@ -2135,6 +2155,18 @@ def create_scheduled_dispatch(request: Request, payload: Dict[str, Any]) -> Dict
         target_group=target_group,
         channel=channel,
     )
+    if channel == "whatsapp_queue" and not payload.get("skip_dedupe"):
+        import re as _re
+        from app.services.dispatch_groups_service import _collect_group_dedupe
+
+        _, seen_urls = _collect_group_dedupe(conn, resolved_group or "Achadinhos & Ofertas VIP", 7)
+        for u in _re.findall(r"https?://[^\s]+", payload_text):
+            if u.rstrip(".,);!").lower() in seen_urls:
+                conn.close()
+                raise HTTPException(
+                    status_code=409,
+                    detail="Este link já foi publicado ou agendado neste grupo nos últimos 7 dias.",
+                )
     audit_json = _append_audit_entry(
         "[]",
         "new",
@@ -2489,6 +2521,31 @@ def fail_scheduled_dispatch(
     updated = conn.execute("SELECT * FROM scheduled_dispatches WHERE id = ?", (dispatch_id,)).fetchone()
     conn.close()
     return {"ok": True, "id": dispatch_id, "status": next_status, "item": enrich_dispatch_item(row_to_dict(updated))}
+
+
+@app.post("/api/scheduler/register-published")
+def register_published_endpoint(request: Request, payload: Dict[str, Any]) -> Dict[str, Any]:
+    _verify_admin_access(request)
+    from app.services.scheduler_service import register_published_dispatch
+
+    conn = get_conn()
+    try:
+        return register_published_dispatch(
+            conn,
+            channel=str(payload.get("channel") or "whatsapp_queue"),
+            target_group=str(payload.get("target_group") or "Achadinhos & Ofertas VIP"),
+            payload_text=str(payload.get("payload_text") or ""),
+            media_url=str(payload.get("media_url") or ""),
+            product_url=str(payload.get("product_url") or ""),
+            published_at=str(payload.get("published_at") or ""),
+            source=str(payload.get("source") or "manual_direct"),
+            idempotency_key=str(payload.get("idempotency_key") or ""),
+            profile_id=int(payload.get("profile_id") or 1),
+        )
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    finally:
+        conn.close()
 
 
 @app.post("/api/scheduler/batch-action")
@@ -5629,3 +5686,101 @@ async def get_daily_autopilot() -> Dict[str, Any]:
 @app.post("/api/autopilot/daily-run")
 async def run_daily_autopilot(refresh: bool = Query(default=True)) -> Dict[str, Any]:
     return await _run_daily_autopilot_scout(force_refresh=refresh)
+
+
+# ── Ponte Muse ↔ Agente Desenvolvedor (Item 8) ─────────────────────────────
+
+@app.post("/api/agent-tasks")
+def create_agent_task_endpoint(request: Request, payload: Dict[str, Any]) -> Dict[str, Any]:
+    _verify_admin_access(request)
+    from app.services.agent_bridge_service import create_agent_task
+
+    conn = get_conn()
+    try:
+        item = create_agent_task(
+            conn,
+            title=str(payload.get("title") or ""),
+            description=str(payload.get("description") or ""),
+            acceptance_criteria=str(payload.get("acceptance_criteria") or ""),
+            priority=str(payload.get("priority") or "P1"),
+            created_by=str(payload.get("created_by") or "muse"),
+        )
+        return {"ok": True, "item": item}
+    finally:
+        conn.close()
+
+
+@app.get("/api/agent-tasks")
+def list_agent_tasks_endpoint(
+    request: Request,
+    status: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    _verify_admin_access(request)
+    from app.services.agent_bridge_service import list_agent_tasks
+
+    conn = get_conn()
+    try:
+        items = list_agent_tasks(conn, status=status)
+        return {"items": items}
+    finally:
+        conn.close()
+
+
+@app.get("/api/agent-tasks/{task_id}")
+def get_agent_task_endpoint(request: Request, task_id: int) -> Dict[str, Any]:
+    _verify_admin_access(request)
+    from app.services.agent_bridge_service import get_agent_task
+
+    conn = get_conn()
+    try:
+        return {"item": get_agent_task(conn, task_id)}
+    finally:
+        conn.close()
+
+
+@app.post("/api/agent-tasks/{task_id}/messages")
+def add_agent_task_message_endpoint(
+    request: Request,
+    task_id: int,
+    payload: Dict[str, Any],
+) -> Dict[str, Any]:
+    _verify_admin_access(request)
+    from app.services.agent_bridge_service import add_agent_task_message
+
+    conn = get_conn()
+    try:
+        msg = add_agent_task_message(
+            conn,
+            task_id=task_id,
+            author=str(payload.get("author") or "dev_agent"),
+            message=str(payload.get("message") or ""),
+        )
+        return {"ok": True, "message": msg}
+    finally:
+        conn.close()
+
+
+@app.patch("/api/agent-tasks/{task_id}")
+def update_agent_task_endpoint(
+    request: Request,
+    task_id: int,
+    payload: Dict[str, Any],
+) -> Dict[str, Any]:
+    _verify_admin_access(request)
+    from app.services.agent_bridge_service import update_agent_task
+
+    conn = get_conn()
+    try:
+        item = update_agent_task(
+            conn,
+            task_id=task_id,
+            status=payload.get("status"),
+            blocked_reason=payload.get("blocked_reason"),
+            acceptance_criteria=payload.get("acceptance_criteria"),
+            commit_sha=payload.get("commit_sha"),
+            priority=payload.get("priority"),
+            actor=str(payload.get("actor") or "dev_agent"),
+        )
+        return {"ok": True, "item": item}
+    finally:
+        conn.close()

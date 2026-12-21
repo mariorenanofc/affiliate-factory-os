@@ -450,6 +450,7 @@ async def inspect_product_url(
     app_secret: str = "",
     amazon_tag: str = "",
     meli_tag: str = "",
+    meli_access_token: str = "",
 ) -> Dict[str, Any]:
     """
     Modo Híbrido Dia 1: Aceita um único Link de Afiliado (curto ou longo) da Shopee ou Mercado Livre,
@@ -624,13 +625,14 @@ async def inspect_product_url(
             except Exception:
                 pass
 
-    # 2. Se for Mercado Livre com MLB ID (no link original ou no destino), consulta a API pública oficial
+    # 2. Se for Mercado Livre com MLB ID (no link original ou no destino), consulta a API oficial
     mlb_match = re.search(r"(MLB-?\d{7,14})", f"{clean_url} {resolved_url}", flags=re.IGNORECASE)
     if mlb_match:
         item_id = mlb_match.group(1).upper().replace("-", "")
+        ml_headers = {"Authorization": f"Bearer {meli_access_token.strip()}"} if meli_access_token.strip() else {}
         try:
             async with httpx.AsyncClient(timeout=6.0) as client:
-                r = await client.get(f"https://api.mercadolibre.com/items/{item_id}")
+                r = await client.get(f"https://api.mercadolibre.com/items/{item_id}", headers=ml_headers)
                 if r.status_code == 200:
                     item_data = r.json()
                     title = item_data.get("title", "") or title
@@ -674,6 +676,7 @@ async def inspect_product_url(
     )
 
     affiliate_url = clean_url
+    affiliate_conversion_error = ""
     if platform == "shopee" and app_id and app_secret:
         is_already_short = any(d in clean_url.lower() for d in ("s.shopee.", "shp.ee"))
         if not is_already_short:
@@ -689,7 +692,7 @@ async def inspect_product_url(
         if not is_amz_short:
             base_amz = (resolved_url or clean_url).split("?")[0]
             affiliate_url = f"{base_amz}?tag={amazon_tag.strip()}"
-    elif platform == "mercadolivre" and meli_tag:
+    elif platform == "mercadolivre":
         clean_tag = meli_tag.strip()
         if "/social/" in clean_tag:
             clean_tag = clean_tag.rstrip("/").split("/social/")[-1]
@@ -697,18 +700,26 @@ async def inspect_product_url(
             k in clean_url.lower()
             for k in ("meli.la", "/sec/", "sid=affiliates", "polycard_client=affiliates", "matt_word=")
         )
-        if clean_tag and not already_aff:
-            p_ml = urlparse(clean_url)
-            q_ml = parse_qs(p_ml.query)
-            q_ml["matt_word"] = [clean_tag]
-            affiliate_url = urlunparse(p_ml._replace(query=urlencode(q_ml, doseq=True)))
+        if not already_aff:
+            if clean_tag:
+                p_ml = urlparse(resolved_url or clean_url)
+                q_ml = parse_qs(p_ml.query)
+                q_ml["matt_word"] = [clean_tag]
+                q_ml["sid"] = ["affiliates"]
+                affiliate_url = urlunparse(p_ml._replace(query=urlencode(q_ml, doseq=True)))
+            else:
+                affiliate_url = ""
+                affiliate_conversion_error = (
+                    "Não foi possível converter o link do Mercado Livre: configure a Mercado Livre Tag (matt_word) em Regras & Cofre."
+                )
 
     return {
         "title": title,
         "platform": platform,
         "original_url": resolved_url,
         "affiliate_url": affiliate_url,
-        "price": round(price, 2),
+        "affiliate_conversion_error": affiliate_conversion_error,
+        "price": round(price, 2) if price_found else 0.0,
         "price_found": price_found,
         "commission_rate": commission_rate,
         "estimated_commission": round(price * (commission_rate / 100.0), 2),

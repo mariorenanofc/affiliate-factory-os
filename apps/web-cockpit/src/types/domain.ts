@@ -461,7 +461,7 @@ export interface ScheduledDispatch {
   product_id: number | null;
   channel: "telegram" | "whatsapp_queue";
   target_group: string;
-  origin: "manual" | "bot" | "autopilot";
+  origin: "manual" | "bot" | "autopilot" | "manual_direct" | "mcp";
   store_key: string;
   payload_text: string;
   media_url: string;

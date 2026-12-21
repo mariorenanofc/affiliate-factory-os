@@ -313,18 +313,23 @@ def _parse_hhmm(hhmm: str, default_h: int, default_m: int) -> Tuple[int, int]:
 
 def _collect_group_dedupe(conn: Any, target_group: str, dedupe_days: int) -> Tuple[Set[int], Set[str]]:
     cutoff = now_utc() - timedelta(days=max(1, dedupe_days))
+    tg_clean = str(target_group or "").strip().lower()
     rows = conn.execute(
         """
-        SELECT product_id, payload_text, status, sent_at
+        SELECT product_id, payload_text, status, sent_at, target_group
         FROM scheduled_dispatches
-        WHERE target_group = ?
-          AND status IN ('sent', 'pending', 'pending_approval', 'sending')
-        """,
-        (target_group,),
+        WHERE status IN ('sent', 'pending', 'pending_approval', 'sending')
+        """
     ).fetchall()
     seen_pids: Set[int] = set()
     seen_urls: Set[str] = set()
     for r in rows:
+        row_tg = str(r["target_group"] or "").strip().lower()
+        if tg_clean and row_tg:
+            if row_tg != tg_clean and tg_clean not in row_tg and row_tg not in tg_clean:
+                continue
+        elif tg_clean and not row_tg:
+            continue
         st = str(r["status"] or "")
         if st == "sent":
             sa = str(r["sent_at"] or "")
