@@ -577,6 +577,7 @@ def init_db() -> None:
         "views_count INTEGER DEFAULT 0",
         "sales_count INTEGER DEFAULT 0",
         "published_at TEXT NOT NULL DEFAULT ''",
+        "draft_checklist_json TEXT NOT NULL DEFAULT '{}'",
     ):
         try:
             cur.execute(f"ALTER TABLE creative_jobs ADD COLUMN {col_def}")

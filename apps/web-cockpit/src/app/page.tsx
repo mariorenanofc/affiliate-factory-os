@@ -68,6 +68,7 @@ import { MonitoringDashboard } from "../components/MonitoringDashboard";
 import { StudioGallery } from "../components/StudioGallery";
 import { StudioWorkspaceModal } from "../components/StudioWorkspaceModal";
 import { VideoDownloaderPanel } from "../components/VideoDownloaderPanel";
+import { VideoDraftQueueCard } from "../components/VideoDraftQueueCard";
 import { StoryDispatchModal } from "../components/StoryDispatchModal";
 import { TemplatesStudioSection } from "../components/TemplatesStudioSection";
 import { AutomationSection } from "../components/AutomationSection";
@@ -3415,6 +3416,10 @@ export default function AffiliateGuidedCockpit() {
                   mediaBase={MEDIA_WORKER_BASE}
                   nicheProfileId={selectedProfileId || 1}
                   onNotify={showNotice}
+                />
+                <VideoDraftQueueCard
+                  onNotify={showNotice}
+                  onDraftApproved={() => void refreshWorkspace()}
                 />
                 <StudioGallery
                   creatives={creatives}

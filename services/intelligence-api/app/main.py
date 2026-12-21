@@ -1863,6 +1863,80 @@ async def delete_video_asset(request: Request, asset_id: int) -> Dict[str, Any]:
     return {"ok": True, "id": asset_id}
 
 
+@app.post("/api/videos/trend-draft")
+def create_shopee_trend_draft_endpoint(payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+    from app.services.video_draft_pipeline import create_trend_draft_job
+
+    body = payload or {}
+    product_id = int(body["product_id"]) if body.get("product_id") else None
+    is_third_party = bool(body.get("is_third_party", False))
+    has_transformation = bool(body.get("has_transformation", True))
+    video_url = str(body.get("video_url") or "").strip()
+
+    conn = get_conn()
+    try:
+        job = create_trend_draft_job(
+            conn,
+            product_id=product_id,
+            is_third_party=is_third_party,
+            has_transformation=has_transformation,
+            video_url=video_url,
+        )
+        conn.close()
+        return {"ok": True, "job": job}
+    except ValueError as err:
+        conn.close()
+        raise HTTPException(status_code=400, detail=str(err))
+
+
+@app.get("/api/videos/draft-queue")
+def list_video_draft_queue() -> Dict[str, Any]:
+    conn = get_conn()
+    rows = conn.execute(
+        """
+        SELECT c.*, p.title as product_title, p.platform as product_platform,
+               p.affiliate_url as product_affiliate_url, p.image_url as product_image_url
+        FROM creative_jobs c
+        LEFT JOIN products p ON c.product_id = p.id
+        WHERE c.status IN ('draft_review', 'rejected')
+        ORDER BY c.id DESC LIMIT 30
+        """
+    ).fetchall()
+    conn.close()
+    items = [row_to_dict(r) for r in rows if r is not None]
+    pending = [i for i in items if i.get("status") == "draft_review"]
+    return {
+        "items": pending,
+        "daily_goal": 1,
+        "draft_only": True,
+        "auto_publish_supported": False,
+    }
+
+
+@app.post("/api/videos/draft-queue/{job_id}/review")
+def review_video_draft_endpoint(job_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
+    action = str(payload.get("action") or "").strip().lower()
+    if action not in ("approve", "reject"):
+        raise HTTPException(status_code=400, detail="Informe action: 'approve' ou 'reject'.")
+    conn = get_conn()
+    row = conn.execute("SELECT id, status, draft_checklist_json FROM creative_jobs WHERE id = ?", (job_id,)).fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Rascunho não encontrado.")
+    new_status = "ready" if action == "approve" else "rejected"
+    conn.execute("UPDATE creative_jobs SET status = ? WHERE id = ?", (new_status, job_id))
+    conn.commit()
+    conn.close()
+    return {
+        "ok": True,
+        "id": job_id,
+        "status": new_status,
+        "message": "Aprovado para rascunho no Estúdio (envie manualmente como rascunho Shopee)."
+        if new_status == "ready"
+        else "Rascunho rejeitado.",
+    }
+
+
 @app.get("/api/scheduler")
 async def list_scheduled_dispatches(
     profile_id: int = Query(default=1),
