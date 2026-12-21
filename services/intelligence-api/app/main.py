@@ -2372,6 +2372,107 @@ def get_daily_automation_summary() -> Dict[str, Any]:
     return summary
 
 
+@app.post("/api/whatsapp-worker/heartbeat")
+def whatsapp_worker_heartbeat(request: Request, payload: Dict[str, Any]) -> Dict[str, Any]:
+    _verify_worker_or_admin_token(request)
+    from app.services.scheduler_service import format_utc_iso, now_utc
+
+    now_iso = format_utc_iso(now_utc())
+    state = sanitizar_texto_livre(str(payload.get("state") or "disconnected"), 32)
+    phone = sanitizar_texto_livre(str(payload.get("phone") or ""), 40)
+    qr_data = str(payload.get("qr_data_url") or "")[:30000]
+    last_error = sanitizar_texto_livre(str(payload.get("last_error") or ""), 250)
+    groups = payload.get("groups") if isinstance(payload.get("groups"), list) else []
+    update_settings(
+        {
+            "wa_worker_state": state,
+            "wa_worker_phone": phone,
+            "wa_worker_qr_data_url": qr_data if state == "qr_ready" else "",
+            "wa_worker_last_heartbeat": now_iso,
+            "wa_worker_last_error": last_error,
+            "wa_worker_groups_json": json.dumps(groups[:20], ensure_ascii=False),
+        }
+    )
+    return {"ok": True, "recorded_at": now_iso}
+
+
+@app.get("/api/whatsapp-worker/status")
+async def whatsapp_worker_status() -> Dict[str, Any]:
+    from app.services.scheduler_service import now_utc, parse_iso_utc
+
+    wa_url = str(os.environ.get("WA_WORKER_URL") or "").strip().rstrip("/")
+    wa_secret = str(os.environ.get("WA_WORKER_SECRET") or os.environ.get("MEDIA_WORKER_SECRET") or "").strip()
+
+    live_data: Optional[Dict[str, Any]] = None
+    if wa_url:
+        import httpx
+
+        try:
+            headers = {"X-Worker-Token": wa_secret} if wa_secret else {}
+            async with httpx.AsyncClient(timeout=8.0) as client_http:
+                r = await client_http.get(f"{wa_url}/status", headers=headers)
+            if r.status_code == 200:
+                live_data = r.json()
+        except Exception:
+            live_data = None
+
+    cfg = get_all_settings()
+    state = str((live_data or {}).get("state") or cfg.get("wa_worker_state") or "not_configured")
+    phone = str((live_data or {}).get("phone") or cfg.get("wa_worker_phone") or "")
+    qr_url = str((live_data or {}).get("qr_data_url") or cfg.get("wa_worker_qr_data_url") or "")
+    last_hb = str((live_data or {}).get("last_heartbeat_sent_at") or cfg.get("wa_worker_last_heartbeat") or "")
+    last_err = str((live_data or {}).get("last_error") or cfg.get("wa_worker_last_error") or "")
+
+    groups = (live_data or {}).get("groups")
+    if not isinstance(groups, list):
+        try:
+            groups = json.loads(str(cfg.get("wa_worker_groups_json") or "[]"))
+        except Exception:
+            groups = []
+
+    alert = ""
+    if last_hb:
+        age_sec = (now_utc() - parse_iso_utc(last_hb)).total_seconds()
+        if age_sec > 900:
+            state = "disconnected"
+            alert = f"Instância WhatsApp sem heartbeat há {int(age_sec // 60)} min (>15 min). Verifique o serviço."
+    elif wa_url and state == "disconnected":
+        alert = "Instância WhatsApp desconectada. Gere um novo QR Code ou reinicie o worker."
+
+    return {
+        "configured": bool(wa_url or last_hb),
+        "wa_worker_url_set": bool(wa_url),
+        "state": state,
+        "phone": phone,
+        "qr_data_url": qr_url,
+        "last_heartbeat": last_hb,
+        "last_error": last_err,
+        "alert": alert,
+        "groups": groups,
+    }
+
+
+@app.post("/api/whatsapp-worker/action")
+async def whatsapp_worker_action(request: Request, payload: Dict[str, Any]) -> Dict[str, Any]:
+    _verify_worker_or_admin_token(request)
+    action = str(payload.get("action") or "").strip().lower()
+    if action not in ("reconnect", "logout"):
+        raise HTTPException(status_code=400, detail="Ação inválida. Use 'reconnect' ou 'logout'.")
+    wa_url = str(os.environ.get("WA_WORKER_URL") or "").strip().rstrip("/")
+    wa_secret = str(os.environ.get("WA_WORKER_SECRET") or os.environ.get("MEDIA_WORKER_SECRET") or "").strip()
+    if not wa_url:
+        raise HTTPException(status_code=503, detail="WA_WORKER_URL não configurada no Render.")
+
+    import httpx
+
+    headers = {"X-Worker-Token": wa_secret} if wa_secret else {}
+    async with httpx.AsyncClient(timeout=15.0) as client_http:
+        r = await client_http.post(f"{wa_url}/{action}", headers=headers)
+    if r.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"Worker respondeu HTTP {r.status_code}")
+    return r.json()
+
+
 @app.get("/api/dispatch-groups")
 def list_dispatch_groups(profile_id: int = Query(default=1)) -> Dict[str, Any]:
     from app.services.dispatch_groups_service import (

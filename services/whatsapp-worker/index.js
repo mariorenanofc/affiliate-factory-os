@@ -1,0 +1,319 @@
+"use strict";
+
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+const pino = require("pino");
+const QRCode = require("qrcode");
+const {
+  default: makeWASocket,
+  DisconnectReason,
+  fetchLatestBaileysVersion,
+  useMultiFileAuthState,
+} = require("@whiskeysockets/baileys");
+
+const PORT = Number(process.env.PORT || 8090);
+const API_BASE = (process.env.API_BASE || "https://affiliate-factory-api.onrender.com").replace(/\/+$/, "");
+const MEDIA_WORKER_BASE = (process.env.MEDIA_WORKER_BASE || API_BASE).replace(/\/+$/, "");
+const MEDIA_WORKER_SECRET = (process.env.MEDIA_WORKER_SECRET || "").trim();
+const WA_WORKER_SECRET = (process.env.WA_WORKER_SECRET || MEDIA_WORKER_SECRET || "").trim();
+const SESSION_DIR = path.resolve(process.env.SESSION_DIR || "./session_data");
+const INSTANCE_ID = process.env.WA_INSTANCE_ID || "wa-server-worker";
+const POLL_INTERVAL_MS = Math.max(15000, Number(process.env.POLL_INTERVAL_MS || 30000));
+
+let sock = null;
+let connectionState = "disconnected"; // disconnected | qr_ready | connecting | connected
+let lastQrDataUrl = "";
+let lastError = "";
+let connectedPhone = "";
+let lastHeartbeatSentAt = "";
+let reconnectAttempts = 0;
+let processingQueue = false;
+let groupsCache = [];
+
+function safeEqual(a, b) {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(String(a));
+  const bufB = Buffer.from(String(b));
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function normalizeText(s) {
+  return String(s || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function refreshGroupsList() {
+  if (!sock || connectionState !== "connected") return [];
+  try {
+    const all = await sock.groupFetchAllParticipating();
+    groupsCache = Object.values(all || {}).map((g) => ({
+      jid: g.id,
+      subject: g.subject || "",
+      participants: Array.isArray(g.participants) ? g.participants.length : 0,
+    }));
+  } catch (err) {
+    lastError = `Erro ao listar grupos: ${err.message}`;
+  }
+  return groupsCache;
+}
+
+async function findTargetGroupJid(targetGroupName) {
+  if (!groupsCache.length) {
+    await refreshGroupsList();
+  }
+  const needle = normalizeText(targetGroupName);
+  if (!needle) return null;
+  const match = groupsCache.find((g) => {
+    const subj = normalizeText(g.subject);
+    return subj && (subj.includes(needle) || needle.includes(subj));
+  });
+  return match ? match.jid : null;
+}
+
+async function sendHeartbeatToBackend() {
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (WA_WORKER_SECRET) headers["X-Worker-Token"] = WA_WORKER_SECRET;
+    await fetch(`${API_BASE}/api/whatsapp-worker/heartbeat`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        instance_id: INSTANCE_ID,
+        state: connectionState,
+        phone: connectedPhone,
+        qr_data_url: connectionState === "qr_ready" ? lastQrDataUrl : "",
+        last_error: lastError,
+        groups: groupsCache.slice(0, 20),
+      }),
+    });
+    lastHeartbeatSentAt = new Date().toISOString();
+  } catch {
+    // silencioso; tenta novamente no próximo ciclo
+  }
+}
+
+async function downloadImageBuffer(mediaUrl) {
+  if (!mediaUrl) return null;
+  const fullUrl = mediaUrl.startsWith("http")
+    ? mediaUrl
+    : `${mediaUrl.startsWith("/api/media/gdrive/") ? MEDIA_WORKER_BASE : API_BASE}${mediaUrl.startsWith("/") ? "" : "/"}${mediaUrl}`;
+  const headers = {};
+  if (MEDIA_WORKER_SECRET && fullUrl.startsWith(MEDIA_WORKER_BASE)) {
+    headers["X-Worker-Token"] = MEDIA_WORKER_SECRET;
+  }
+  const res = await fetch(fullUrl, { headers });
+  if (!res.ok) {
+    throw new Error(`Falha ao baixar imagem (HTTP ${res.status})`);
+  }
+  const arr = await res.arrayBuffer();
+  return Buffer.from(arr);
+}
+
+async function processDueQueueOnce() {
+  if (processingQueue || connectionState !== "connected" || !sock) return;
+  processingQueue = true;
+  try {
+    const schedRes = await fetch(`${API_BASE}/api/scheduler?due_only=true`);
+    if (!schedRes.ok) return;
+    const data = await schedRes.json();
+    if (data.kill_switch) {
+      return; // Kill switch global ativo: para imediatamente
+    }
+    if (data.antiban && !data.antiban.can_send_now) {
+      return;
+    }
+    const dueItem = (data.upcoming || []).find(
+      (i) => i.channel === "whatsapp_queue" && i.status === "pending" && i.is_due
+    );
+    if (!dueItem) return;
+
+    const targetName = dueItem.target_group || "Achadinhos & Ofertas VIP";
+    const groupJid = await findTargetGroupJid(targetName);
+    if (!groupJid) {
+      return; // Grupo não encontrado nesta conta WA; não dá claim
+    }
+
+    // 1. Claim atômico no backend
+    const claimRes = await fetch(`${API_BASE}/api/scheduler/${dueItem.id}/claim`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        instance_id: INSTANCE_ID,
+        open_group_title: targetName,
+        force_early: false,
+        allow_no_image: false,
+      }),
+    });
+    if (!claimRes.ok) return;
+
+    // 2. Baixa imagem obrigatória e envia via Baileys
+    let hbTimer = null;
+    try {
+      hbTimer = setInterval(() => {
+        void fetch(`${API_BASE}/api/scheduler/${dueItem.id}/heartbeat`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ instance_id: INSTANCE_ID }),
+        }).catch(() => {});
+      }, 45000);
+
+      const imgBuf = await downloadImageBuffer(dueItem.media_url);
+      const sentMsg = await sock.sendMessage(groupJid, {
+        image: imgBuf,
+        caption: dueItem.payload_text,
+      });
+      if (!sentMsg || !sentMsg.key || !sentMsg.key.id) {
+        throw new Error("WhatsApp não retornou ID de confirmação da mensagem.");
+      }
+
+      // 3. Confirma envio com dono do claim
+      await fetch(`${API_BASE}/api/scheduler/${dueItem.id}/mark-sent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ instance_id: INSTANCE_ID, confirmed_dom: true }),
+      });
+    } catch (sendErr) {
+      await fetch(`${API_BASE}/api/scheduler/${dueItem.id}/fail`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          instance_id: INSTANCE_ID,
+          error_message: `Worker Baileys: ${sendErr.message}`,
+        }),
+      }).catch(() => {});
+    } finally {
+      if (hbTimer) clearInterval(hbTimer);
+    }
+  } catch (err) {
+    lastError = `Erro no loop de fila: ${err.message}`;
+  } finally {
+    processingQueue = false;
+  }
+}
+
+async function startWhatsAppSocket() {
+  fs.mkdirSync(SESSION_DIR, { recursive: true });
+  connectionState = "connecting";
+  const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
+  const { version } = await fetchLatestBaileysVersion();
+
+  sock = makeWASocket({
+    version,
+    auth: state,
+    logger: pino({ level: "silent" }),
+    printQRInTerminal: false,
+    browser: ["Affiliate Factory OS", "Chrome", "1.4.1"],
+  });
+
+  sock.ev.on("creds.update", saveCreds);
+
+  sock.ev.on("connection.update", async (update) => {
+    const { connection, lastDisconnect, qr } = update;
+    if (qr) {
+      connectionState = "qr_ready";
+      lastQrDataUrl = await QRCode.toDataURL(qr);
+      lastError = "";
+      void sendHeartbeatToBackend();
+    }
+    if (connection === "open") {
+      connectionState = "connected";
+      lastQrDataUrl = "";
+      lastError = "";
+      reconnectAttempts = 0;
+      connectedPhone = (sock.user?.id || "").split(":")[0] || "";
+      await refreshGroupsList();
+      void sendHeartbeatToBackend();
+    }
+    if (connection === "close") {
+      const code = lastDisconnect?.error?.output?.statusCode;
+      const loggedOut = code === DisconnectReason.loggedOut;
+      connectionState = "disconnected";
+      connectedPhone = "";
+      lastError = loggedOut ? "Sessão desconectada (faça novo pareamento QR)." : `Conexão fechada (código ${code || "?"}).`;
+      void sendHeartbeatToBackend();
+      if (!loggedOut) {
+        reconnectAttempts += 1;
+        const delayMs = Math.min(120000, 5000 * Math.pow(2, Math.min(reconnectAttempts, 4)));
+        setTimeout(() => void startWhatsAppSocket(), delayMs);
+      }
+    }
+  });
+}
+
+function startHttpServer() {
+  const server = http.createServer(async (req, res) => {
+    const urlPath = (req.url || "").split("?")[0];
+    if (urlPath === "/health") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, state: connectionState, instance_id: INSTANCE_ID }));
+      return;
+    }
+
+    if (!WA_WORKER_SECRET) {
+      res.writeHead(503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ detail: "WA_WORKER_SECRET não configurado (fail-closed)." }));
+      return;
+    }
+    const token = req.headers["x-worker-token"] || "";
+    if (!safeEqual(token, WA_WORKER_SECRET)) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ detail: "Não autorizado." }));
+      return;
+    }
+
+    if (req.method === "GET" && urlPath === "/status") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          instance_id: INSTANCE_ID,
+          state: connectionState,
+          phone: connectedPhone,
+          qr_data_url: connectionState === "qr_ready" ? lastQrDataUrl : "",
+          last_error: lastError,
+          last_heartbeat_sent_at: lastHeartbeatSentAt,
+          groups: groupsCache,
+        })
+      );
+      return;
+    }
+
+    if (req.method === "POST" && urlPath === "/reconnect") {
+      void startWhatsAppSocket();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, message: "Reconexão iniciada." }));
+      return;
+    }
+
+    if (req.method === "POST" && urlPath === "/logout") {
+      try {
+        if (sock) await sock.logout();
+      } catch {}
+      fs.rmSync(SESSION_DIR, { recursive: true, force: true });
+      connectionState = "disconnected";
+      lastQrDataUrl = "";
+      void startWhatsAppSocket();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, message: "Sessão encerrada; novo QR será gerado." }));
+      return;
+    }
+
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ detail: "Rota não encontrada." }));
+  });
+
+  server.listen(PORT, "0.0.0.0", () => {
+    console.log(`[whatsapp-worker] HTTP server listening on :${PORT}`);
+  });
+}
+
+startHttpServer();
+void startWhatsAppSocket();
+setInterval(() => void sendHeartbeatToBackend(), 30000);
+setInterval(() => void processDueQueueOnce(), POLL_INTERVAL_MS);
