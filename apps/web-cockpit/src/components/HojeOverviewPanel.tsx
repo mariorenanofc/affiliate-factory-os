@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { apiFetch } from "../lib/api";
 import { formatarDataPTBR } from "../lib/sanitization";
+import { WhatsAppConnectionModal } from "./WhatsAppConnectionModal";
 
 interface HojeOverviewPanelProps {
   productsCount: number;
@@ -46,6 +47,7 @@ export function HojeOverviewPanel({
 }: HojeOverviewPanelProps) {
   const [data, setData] = useState<OverviewState | null>(null);
   const [busy, setBusy] = useState<boolean>(false);
+  const [waModalOpen, setWaModalOpen] = useState<boolean>(false);
 
   const loadOverview = useCallback(async () => {
     try {
@@ -172,7 +174,7 @@ export function HojeOverviewPanel({
       <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <button
           type="button"
-          onClick={() => onNavigate("automation")}
+          onClick={() => setWaModalOpen(true)}
           className="text-left rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 hover:border-orange-500/60 transition cursor-pointer"
         >
           <div className="flex items-center justify-between text-xs text-slate-500 mb-1">
@@ -303,7 +305,7 @@ export function HojeOverviewPanel({
               title: "Conectar WhatsApp",
               desc: "Escaneie o QR Code no servidor (ou use a extensão).",
               done: step1Done,
-              action: () => onNavigate("automation"),
+              action: () => setWaModalOpen(true),
             },
             {
               num: "2",
@@ -343,6 +345,13 @@ export function HojeOverviewPanel({
           ))}
         </div>
       </div>
+
+      <WhatsAppConnectionModal
+        open={waModalOpen}
+        onClose={() => setWaModalOpen(false)}
+        onNotify={onNotify}
+        onStatusUpdated={() => void loadOverview()}
+      />
     </div>
   );
 }

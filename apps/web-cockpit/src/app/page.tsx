@@ -244,8 +244,11 @@ export default function AffiliateGuidedCockpit() {
       }
     };
     void checkAdmin();
+    const onAuthRequired = () => setAdminUnlocked(false);
+    window.addEventListener("af-admin-auth-required", onAuthRequired);
     return () => {
       cancelled = true;
+      window.removeEventListener("af-admin-auth-required", onAuthRequired);
     };
   }, []);
   const firstLoadDone = useRef<boolean>(false);

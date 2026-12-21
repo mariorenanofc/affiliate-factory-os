@@ -81,6 +81,14 @@ export async function apiFetch<T>(
   }
 
   if (!res.ok) {
+    if (res.status === 401 && typeof window !== "undefined") {
+      try {
+        window.localStorage.removeItem("af_admin_unlocked_token");
+        window.dispatchEvent(new CustomEvent("af-admin-auth-required"));
+      } catch {
+        // ignore
+      }
+    }
     let detail = `Não foi possível concluir a operação (código ${res.status}).`;
     try {
       const errJson = (await res.json()) as ErrorPayload;

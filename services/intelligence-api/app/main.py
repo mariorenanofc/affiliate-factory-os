@@ -1742,24 +1742,79 @@ async def _persist_rendered_mp4_url(rel_url: str, cfg: Dict[str, str]) -> str:
 
 
 _WORKER_RATE_BUCKETS: Dict[str, List[float]] = {}
+_ADMIN_RATE_BUCKETS: Dict[str, List[float]] = {}
+_FAILED_AUTH_BUCKETS: Dict[str, List[float]] = {}
 
 
-def _check_worker_rate_limit(request: Request, max_calls: int = 25, window_sec: int = 60) -> None:
+def _check_rate_limit(
+    request: Request,
+    buckets: Dict[str, List[float]],
+    max_calls: int,
+    window_sec: int,
+    detail: str,
+) -> None:
     ip = (request.client.host if request.client else "") or "unknown"
     now_ts = time.time()
-    recent = [t for t in _WORKER_RATE_BUCKETS.get(ip, []) if now_ts - t < window_sec]
+    recent = [t for t in buckets.get(ip, []) if now_ts - t < window_sec]
     if len(recent) >= max_calls:
-        raise HTTPException(status_code=429, detail="Muitas requisições ao Worker de mídia. Aguarde 1 minuto.")
+        raise HTTPException(status_code=429, detail=detail)
     recent.append(now_ts)
-    _WORKER_RATE_BUCKETS[ip] = recent
+    buckets[ip] = recent
+
+
+def _get_all_admin_tokens() -> List[str]:
+    tokens = [str(t).strip() for t in _get_valid_mcp_tokens() if str(t).strip()]
+    admin_pin = str(os.environ.get("ADMIN_ACCESS_PIN") or "").strip()
+    if admin_pin and admin_pin not in tokens:
+        tokens.append(admin_pin)
+    return tokens
+
+
+def _verify_admin_access(request: Request) -> None:
+    _check_rate_limit(
+        request,
+        _ADMIN_RATE_BUCKETS,
+        max_calls=180,
+        window_sec=60,
+        detail="Muitas requisições em sequência. Aguarde alguns segundos e tente novamente.",
+    )
+    worker_secret = str(os.environ.get("MEDIA_WORKER_SECRET") or "").strip()
+    admin_tokens = _get_all_admin_tokens()
+    if not worker_secret and not admin_tokens:
+        raise HTTPException(
+            status_code=503,
+            detail="Painel bloqueado (fail-closed): configure MCP_ACCESS_TOKEN ou ADMIN_ACCESS_PIN.",
+        )
+    got_worker = str(request.headers.get("x-worker-token") or "").strip()
+    got_mcp = str(request.headers.get("x-mcp-token") or "").strip()
+    if worker_secret and got_worker and hmac.compare_digest(got_worker, worker_secret):
+        return
+    if got_mcp and any(hmac.compare_digest(got_mcp, tok) for tok in admin_tokens):
+        return
+    _check_rate_limit(
+        request,
+        _FAILED_AUTH_BUCKETS,
+        max_calls=20,
+        window_sec=60,
+        detail="Muitas tentativas de acesso inválidas. Aguarde 1 minuto.",
+    )
+    raise HTTPException(
+        status_code=401,
+        detail="Sessão expirada ou token inválido. Faça login novamente na tela de bloqueio.",
+    )
 
 
 def _verify_worker_or_admin_token(request: Request) -> None:
-    _check_worker_rate_limit(request)
+    _check_rate_limit(
+        request,
+        _WORKER_RATE_BUCKETS,
+        max_calls=60,
+        window_sec=60,
+        detail="Muitas requisições ao Worker de mídia. Aguarde 1 minuto.",
+    )
     worker_secret = str(os.environ.get("MEDIA_WORKER_SECRET") or "").strip()
-    cfg = get_all_settings()
-    mcp_token = str(cfg.get("mcp_access_token") or "").strip()
-    if not worker_secret and not mcp_token:
+    admin_tokens = _get_all_admin_tokens()
+    if not worker_secret and not admin_tokens:
         raise HTTPException(
             status_code=503,
             detail="Media Worker bloqueado (fail-closed): configure MEDIA_WORKER_SECRET ou MCP_ACCESS_TOKEN.",
@@ -1768,7 +1823,7 @@ def _verify_worker_or_admin_token(request: Request) -> None:
     got_mcp = str(request.headers.get("x-mcp-token") or "").strip()
     if worker_secret and got_worker and hmac.compare_digest(got_worker, worker_secret):
         return
-    if mcp_token and got_mcp and hmac.compare_digest(got_mcp, mcp_token):
+    if got_mcp and any(hmac.compare_digest(got_mcp, tok) for tok in admin_tokens):
         return
     raise HTTPException(status_code=401, detail="Acesso não autorizado ao Media Worker.")
 
@@ -1865,7 +1920,7 @@ async def delete_video_asset(request: Request, asset_id: int) -> Dict[str, Any]:
 
 @app.post("/api/videos/trend-draft")
 def create_shopee_trend_draft_endpoint(request: Request, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     from app.services.video_draft_pipeline import create_trend_draft_job
 
     body = payload or {}
@@ -1892,7 +1947,7 @@ def create_shopee_trend_draft_endpoint(request: Request, payload: Optional[Dict[
 
 @app.get("/api/videos/draft-queue")
 def list_video_draft_queue(request: Request) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     conn = get_conn()
     rows = conn.execute(
         """
@@ -1917,7 +1972,7 @@ def list_video_draft_queue(request: Request) -> Dict[str, Any]:
 
 @app.post("/api/videos/draft-queue/{job_id}/review")
 def review_video_draft_endpoint(request: Request, job_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     action = str(payload.get("action") or "").strip().lower()
     if action not in ("approve", "reject"):
         raise HTTPException(status_code=400, detail="Informe action: 'approve' ou 'reject'.")
@@ -1991,7 +2046,7 @@ async def list_scheduled_dispatches(
 
 @app.post("/api/scheduler")
 def create_scheduled_dispatch(request: Request, payload: Dict[str, Any]) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     from app.services.scheduler_service import (
         _append_audit_entry,
         enrich_dispatch_item,
@@ -2061,7 +2116,7 @@ def create_scheduled_dispatch(request: Request, payload: Dict[str, Any]) -> Dict
 
 @app.post("/api/scheduler/{dispatch_id}/send-now")
 async def send_scheduled_dispatch_now(request: Request, dispatch_id: int) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     from app.services.automation_engine import execute_dispatch_item
 
     return await execute_dispatch_item(dispatch_id)
@@ -2381,7 +2436,7 @@ def fail_scheduled_dispatch(
 
 @app.post("/api/scheduler/batch-action")
 def batch_scheduler_action(request: Request, payload: Dict[str, Any]) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     from app.services.scheduler_service import _append_audit_entry
 
     action = str(payload.get("action") or "").strip().lower()
@@ -2409,7 +2464,7 @@ def batch_scheduler_action(request: Request, payload: Dict[str, Any]) -> Dict[st
 
 @app.post("/api/automation/kill-switch")
 def toggle_automation_kill_switch(request: Request, payload: Dict[str, Any]) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     enabled = bool(payload.get("enabled", False))
     update_settings({"automation_kill_switch": "1" if enabled else "0"})
     return {"ok": True, "kill_switch": enabled}
@@ -2417,7 +2472,7 @@ def toggle_automation_kill_switch(request: Request, payload: Dict[str, Any]) -> 
 
 @app.post("/api/dispatch-groups/auto-fill")
 def auto_fill_dispatch_groups_endpoint(request: Request, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     from app.services.dispatch_groups_service import auto_fill_all_dispatch_groups
 
     if str(get_all_settings().get("automation_kill_switch") or "0") == "1":
@@ -2440,7 +2495,7 @@ def auto_fill_single_dispatch_group_endpoint(request: Request, group_id: int) ->
 
 @app.get("/api/automation/daily-summary")
 def get_daily_automation_summary(request: Request) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     from app.services.dispatch_groups_service import build_daily_automation_summary
 
     cfg = get_all_settings()
@@ -2481,7 +2536,7 @@ def whatsapp_worker_heartbeat(request: Request, payload: Dict[str, Any]) -> Dict
 
 @app.get("/api/whatsapp-worker/status")
 async def whatsapp_worker_status(request: Request) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     from app.services.scheduler_service import now_utc, parse_iso_utc
 
     wa_url = str(os.environ.get("WA_WORKER_URL") or "").strip().rstrip("/")
@@ -2538,7 +2593,7 @@ async def whatsapp_worker_status(request: Request) -> Dict[str, Any]:
 
 @app.post("/api/whatsapp-worker/action")
 async def whatsapp_worker_action(request: Request, payload: Dict[str, Any]) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     action = str(payload.get("action") or "").strip().lower()
     if action not in ("reconnect", "logout"):
         raise HTTPException(status_code=400, detail="Ação inválida. Use 'reconnect' ou 'logout'.")
@@ -2559,7 +2614,7 @@ async def whatsapp_worker_action(request: Request, payload: Dict[str, Any]) -> D
 
 @app.get("/api/dispatch-groups")
 def list_dispatch_groups(request: Request, profile_id: int = Query(default=1)) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     from app.services.dispatch_groups_service import (
         ALLOWED_TEMPLATE_VARS,
         DISPATCH_PRESETS,
@@ -2586,7 +2641,7 @@ def list_dispatch_groups(request: Request, profile_id: int = Query(default=1)) -
 
 @app.post("/api/dispatch-groups")
 def create_dispatch_group(request: Request, payload: Dict[str, Any]) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     from app.services.dispatch_groups_service import (
         DEFAULT_DISPATCH_TEMPLATE,
         DISPATCH_PRESETS,
@@ -2660,7 +2715,7 @@ def create_dispatch_group(request: Request, payload: Dict[str, Any]) -> Dict[str
 
 @app.put("/api/dispatch-groups/{group_id}")
 def update_dispatch_group(request: Request, group_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     from app.services.dispatch_groups_service import serialize_dispatch_group, validate_template
 
     conn = get_conn()
@@ -2725,7 +2780,7 @@ def update_dispatch_group(request: Request, group_id: int, payload: Dict[str, An
 
 @app.post("/api/dispatch-groups/{group_id}/toggle")
 def toggle_dispatch_group(request: Request, group_id: int) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     from app.services.dispatch_groups_service import serialize_dispatch_group
 
     conn = get_conn()
@@ -2744,7 +2799,7 @@ def toggle_dispatch_group(request: Request, group_id: int) -> Dict[str, Any]:
 
 @app.post("/api/dispatch-groups/{group_id}/clear-queue")
 def clear_dispatch_group_queue(request: Request, group_id: int) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     conn = get_conn()
     cur = conn.cursor()
     cur.execute(
@@ -2759,7 +2814,7 @@ def clear_dispatch_group_queue(request: Request, group_id: int) -> Dict[str, Any
 
 @app.delete("/api/dispatch-groups/{group_id}")
 def delete_dispatch_group(request: Request, group_id: int) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     conn = get_conn()
     conn.execute("DELETE FROM dispatch_groups WHERE id = ?", (group_id,))
     conn.commit()
@@ -2769,7 +2824,7 @@ def delete_dispatch_group(request: Request, group_id: int) -> Dict[str, Any]:
 
 @app.post("/api/dispatch-groups/preview-template")
 def preview_dispatch_group_template(request: Request, payload: Dict[str, Any]) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     from app.services.dispatch_groups_service import DEFAULT_DISPATCH_TEMPLATE, render_dispatch_template
 
     tpl = str(payload.get("template") or DEFAULT_DISPATCH_TEMPLATE)
@@ -2800,7 +2855,7 @@ def preview_dispatch_group_template(request: Request, payload: Dict[str, Any]) -
 
 @app.post("/api/dispatch-groups/{group_id}/trigger-now")
 def trigger_dispatch_group_now(request: Request, group_id: int) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     from datetime import timedelta
     from app.services.dispatch_groups_service import (
         expire_stale_dispatches,
@@ -2917,7 +2972,7 @@ def mark_product_whatsapp_sent(product_id: int) -> Dict[str, Any]:
 
 @app.delete("/api/scheduler/{dispatch_id}")
 def delete_scheduled_dispatch(request: Request, dispatch_id: int) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     conn = get_conn()
     conn.execute("DELETE FROM scheduled_dispatches WHERE id = ?", (dispatch_id,))
     conn.commit()
@@ -4140,7 +4195,7 @@ def read_settings_masked() -> Dict[str, Any]:
 
 @app.put("/api/settings")
 def save_settings_endpoint(request: Request, req: SettingsUpdateRequest) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_admin_access(request)
     payload = {k: v for k, v in req.model_dump().items() if v is not None and not str(v).startswith("••••")}
     update_settings(payload)
     return read_settings_masked()

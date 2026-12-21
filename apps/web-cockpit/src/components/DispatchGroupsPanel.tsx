@@ -1,9 +1,10 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Pause, Play, Plus, ShieldAlert, Trash2, Zap } from "lucide-react";
+import { Pause, Play, Plus, QrCode, ShieldAlert, Trash2, Zap } from "lucide-react";
 import { apiFetch } from "../lib/api";
 import { extrairMensagemErro, formatarDataPTBR } from "../lib/sanitization";
+import { WhatsAppConnectionModal } from "./WhatsAppConnectionModal";
 
 export interface DispatchGroupItem {
   id: number;
@@ -117,6 +118,7 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
   const [previewProd, setPreviewProd] = useState<string>("");
   const [dailySummary, setDailySummary] = useState<DailySummary | null>(null);
   const [waStatus, setWaStatus] = useState<WaWorkerStatus | null>(null);
+  const [waModalOpen, setWaModalOpen] = useState<boolean>(false);
 
   const loadGroups = useCallback(async () => {
     try {
@@ -330,115 +332,63 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
         </div>
       )}
 
-      {/* Instância WhatsApp Server-Side (Fase 3) */}
-      {waStatus && (
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-extrabold">
-                  Instância WhatsApp no Servidor (24h — sem PC ligado)
-                </span>
-                <span
-                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                    waStatus.state === "connected"
-                      ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
-                      : waStatus.state === "qr_ready"
-                      ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
-                      : "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                  }`}
-                >
-                  {waStatus.state === "connected"
-                    ? `Conectado (${waStatus.phone || "Business"})`
-                    : waStatus.state === "qr_ready"
-                    ? "Aguardando Pareamento QR"
-                    : waStatus.state === "not_configured"
-                    ? "Aguardando Worker (Extensão Chrome ativa como fallback)"
-                    : "Desconectado"}
-                </span>
-              </div>
-              <div className="text-[11px] text-slate-500 mt-0.5">
-                Último heartbeat:{" "}
-                {waStatus.last_heartbeat ? formatarDataPTBR(waStatus.last_heartbeat) : "Ainda não conectado"}
-              </div>
-            </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => void loadGroups()}
-                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold cursor-pointer"
+      {/* Instância WhatsApp Server-Side (Fase 3) — sempre visível */}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-extrabold">
+                Conexão WhatsApp do Grupo (24h ou Extensão)
+              </span>
+              <span
+                className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                  waStatus?.state === "connected"
+                    ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    : waStatus?.state === "qr_ready"
+                    ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                    : "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                }`}
               >
-                Atualizar Status
-              </button>
-              {waStatus.wa_worker_url_set && (
-                <>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await apiFetch("/api/whatsapp-worker/action", {
-                          method: "POST",
-                          body: JSON.stringify({ action: "reconnect" }),
-                        });
-                        onNotify("Reconexão do WhatsApp Worker solicitada.");
-                        await loadGroups();
-                      } catch (err: unknown) {
-                        onNotify(extrairMensagemErro(err));
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold cursor-pointer"
-                  >
-                    Reconectar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await apiFetch("/api/whatsapp-worker/action", {
-                          method: "POST",
-                          body: JSON.stringify({ action: "logout" }),
-                        });
-                        onNotify("Sessão encerrada; novo QR Code será gerado.");
-                        await loadGroups();
-                      } catch (err: unknown) {
-                        onNotify(extrairMensagemErro(err));
-                      }
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-bold cursor-pointer"
-                  >
-                    Novo QR Code
-                  </button>
-                </>
-              )}
+                {waStatus?.state === "connected"
+                  ? `Conectado (${waStatus.phone || "Business"})`
+                  : waStatus?.state === "qr_ready"
+                  ? "Aguardando Pareamento QR"
+                  : !waStatus?.wa_worker_url_set
+                  ? "Postagem manual pela extensão no seu PC"
+                  : "Desconectado"}
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-500 mt-0.5">
+              {waStatus?.wa_worker_url_set
+                ? `Último heartbeat: ${
+                    waStatus.last_heartbeat ? formatarDataPTBR(waStatus.last_heartbeat) : "Aguardando"
+                  }`
+                : "Servidor 24h ainda não provisionado (WA_WORKER_URL ausente). Use o botão ao lado para ver o status e instruções."}
             </div>
           </div>
-
-          {waStatus.alert && (
-            <div className="rounded-xl border border-rose-500/50 bg-rose-950/20 px-3 py-2 text-xs text-rose-400 font-semibold">
-              Alerta: {waStatus.alert}
-            </div>
-          )}
-
-          {waStatus.state === "qr_ready" && waStatus.qr_data_url && (
-            <div className="flex flex-wrap items-center gap-4 rounded-xl border border-amber-500/40 bg-amber-950/10 p-3">
-              <img
-                src={waStatus.qr_data_url}
-                alt="QR Code WhatsApp"
-                className="w-40 h-40 rounded-lg bg-white p-1"
-              />
-              <div className="text-xs space-y-1 max-w-md">
-                <div className="font-bold text-amber-400">Escaneie com seu WhatsApp Business dedicado:</div>
-                <div>1. Abra o WhatsApp Business → Aparelhos conectados → Conectar aparelho.</div>
-                <div>2. Aponte para este QR Code. Após conectar, a fila passa a rodar sozinha 24h.</div>
-              </div>
-            </div>
-          )}
-
-          <div className="rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 px-3 py-2 text-[11px] text-slate-600 dark:text-slate-400">
-            <strong>Aviso de risco &amp; hospedagem:</strong> Automação não oficial (Baileys): o risco de restrição/banimento do número é mitigado pelas travas (45 min, 08h–22h, aquecimento), não eliminado. Use <strong>número WhatsApp Business dedicado</strong> + ADM reserva. Hospedagem sempre-ligada: <strong>Oracle Cloud Always Free (R$ 0/mês)</strong> ou VPS Linux (~US$ 4–5/mês). Não usar Render Free/Cloud Run para sessão persistente.
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setWaModalOpen(true)}
+              className="px-3.5 py-2 rounded-xl bg-orange-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <QrCode className="w-3.5 h-3.5" /> Conectar por QR Code
+            </button>
           </div>
         </div>
-      )}
+        {waStatus?.alert && (
+          <div className="rounded-xl border border-rose-500/50 bg-rose-950/20 px-3 py-2 text-xs text-rose-400 font-semibold">
+            Alerta: {waStatus.alert}
+          </div>
+        )}
+      </div>
+
+      <WhatsAppConnectionModal
+        open={waModalOpen}
+        onClose={() => setWaModalOpen(false)}
+        onNotify={onNotify}
+        onStatusUpdated={() => void loadGroups()}
+      />
 
       {/* Lista de Grupos */}
       <div className="grid md:grid-cols-2 gap-4">
