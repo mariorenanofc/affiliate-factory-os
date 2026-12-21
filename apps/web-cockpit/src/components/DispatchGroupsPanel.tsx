@@ -648,6 +648,14 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
               <option value="auto">Automático Direto</option>
             </select>
           </div>
+        </div>
+
+        <details className="rounded-xl border border-slate-200 dark:border-slate-800 p-3">
+          <summary className="text-xs font-bold cursor-pointer">
+            Ajustes finos (opcional — descontos, preços, palavras bloqueadas, horários e mensagem)
+          </summary>
+          <div className="mt-3 space-y-3">
+        <div className="grid sm:grid-cols-3 gap-3 text-xs">
 
           <div>
             <label className="block font-bold mb-1">Desconto mínimo (%)</label>
@@ -757,6 +765,8 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
             className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 p-3 font-mono text-xs"
           />
         </div>
+          </div>
+        </details>
 
         {previewText && (
           <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/10 p-3 text-xs">

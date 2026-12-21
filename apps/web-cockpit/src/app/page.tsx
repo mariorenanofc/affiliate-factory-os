@@ -69,6 +69,7 @@ import { StudioGallery } from "../components/StudioGallery";
 import { StudioWorkspaceModal } from "../components/StudioWorkspaceModal";
 import { VideoDownloaderPanel } from "../components/VideoDownloaderPanel";
 import { VideoDraftQueueCard } from "../components/VideoDraftQueueCard";
+import { HojeOverviewPanel } from "../components/HojeOverviewPanel";
 import { StoryDispatchModal } from "../components/StoryDispatchModal";
 import { TemplatesStudioSection } from "../components/TemplatesStudioSection";
 import { AutomationSection } from "../components/AutomationSection";
@@ -1465,87 +1466,51 @@ export default function AffiliateGuidedCockpit() {
   const navItems = [
     {
       id: "start" as const,
-      group: "INÍCIO",
-      step: "0",
-      title: "Configuração",
-      subtitle: setupStatus?.can_start ? "Guia ativo" : "Pendente",
+      group: "PRINCIPAL",
+      step: "1",
+      title: "Hoje",
+      subtitle: "Visão geral e semáforo",
       icon: Rocket,
     },
     {
-      id: "ideas" as const,
-      group: "OPERAÇÃO",
-      step: "1",
-      title: "Radar & Ideias",
-      subtitle: "Tendências e IA",
-      icon: Sparkles,
-    },
-    {
       id: "hot_offers" as const,
-      group: "OPERAÇÃO",
-      step: "★",
-      title: "Ofertas em Alta",
-      subtitle: "Vitrine por loja",
+      group: "PRINCIPAL",
+      step: "2",
+      title: "Ofertas",
+      subtitle: `${products.length} produtos e catálogo`,
       icon: Flame,
     },
     {
-      id: "evaluate" as const,
-      group: "OPERAÇÃO",
-      step: "2",
-      title: "Produtos",
-      subtitle: `${products.length} cadastrados`,
-      icon: TrendingUp,
-    },
-    {
-      id: "publish" as const,
-      group: "OPERAÇÃO",
-      step: "3",
-      title: "Estúdio & Vídeos",
-      subtitle: `${creatives.length} prontos`,
-      icon: Video,
-    },
-    {
-      id: "templates" as const,
-      group: "AUTOMAÇÃO & DISPARO",
-      step: "4",
-      title: "Templates & Bot",
-      subtitle: "Story, Texto e IA",
-      icon: Palette,
-    },
-    {
       id: "automation" as const,
-      group: "AUTOMAÇÃO & DISPARO",
-      step: "5",
-      title: "Agendar & Piloto",
-      subtitle: "Fila, 07h e Telegram",
+      group: "PRINCIPAL",
+      step: "3",
+      title: "Grupo WhatsApp",
+      subtitle: "Postar ofertas automaticamente",
       icon: Clock,
     },
     {
-      id: "growth" as const,
-      group: "CRESCIMENTO & PÚBLICO",
-      step: "6",
-      title: "Bio, Cupons & Grupos",
-      subtitle: "/bio, cupons e lotação",
-      icon: Layers,
-    },
-    {
-      id: "analytics" as const,
-      group: "GESTÃO",
-      step: "7",
-      title: "Monitoramento",
-      subtitle: `${creatives.reduce((acc, c) => acc + (c.views_count || 0), 0)} views`,
-      icon: BarChart3,
+      id: "publish" as const,
+      group: "PRINCIPAL",
+      step: "4",
+      title: "Vídeos",
+      subtitle: `${creatives.length} vídeos e rascunhos`,
+      icon: Video,
     },
     {
       id: "rules" as const,
-      group: "GESTÃO",
-      step: "6",
-      title: "Regras & Cofre",
-      subtitle: "Simulador e chaves",
+      group: "PRINCIPAL",
+      step: "5",
+      title: "Configurações",
+      subtitle: "Chaves, templates e bio",
       icon: BookOpen,
     },
   ];
 
-  const activeNav = navItems.find((n) => n.id === station) || navItems[0];
+  const activeNav =
+    navItems.find((n) => n.id === station) ||
+    (["evaluate", "ideas"].includes(station) ? navItems[1] : null) ||
+    (["templates", "growth", "analytics"].includes(station) ? navItems[4] : null) ||
+    navItems[0];
 
   if (!adminChecked) {
     return (
@@ -1937,75 +1902,78 @@ export default function AffiliateGuidedCockpit() {
               </div>
             )}
 
+            {(station === "hot_offers" || station === "evaluate" || station === "ideas") && (
+              <div className="mb-4 flex flex-wrap gap-2 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-2">
+                {[
+                  { id: "hot_offers" as const, label: "Ofertas em Alta" },
+                  { id: "evaluate" as const, label: `Meus Produtos (${products.length})` },
+                  { id: "ideas" as const, label: "Radar & Tendências" },
+                ].map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setStation(t.id)}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                      station === t.id
+                        ? "bg-orange-600 text-white"
+                        : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {(station === "rules" || station === "templates" || station === "growth" || station === "analytics") && (
+              <div className="mb-4 flex flex-wrap gap-2 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-2">
+                {[
+                  { id: "rules" as const, label: "Cofre de Chaves & Regras" },
+                  { id: "templates" as const, label: "Templates & Bot" },
+                  { id: "growth" as const, label: "Bio, Cupons & Grupos" },
+                  { id: "analytics" as const, label: "Monitoramento" },
+                ].map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setStation(t.id)}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                      station === t.id
+                        ? "bg-orange-600 text-white"
+                        : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {station === "start" && (
               <div className="space-y-5 max-w-5xl mx-auto">
-                {/* Faixa única e limpa de status da IA + Copiloto (sem poluição de múltiplos cards) */}
-                {(aiUsage || copilotPrefs) && (
-                  <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800/80 bg-white dark:bg-[#111827] px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white">
-                        <Sparkles className="w-3.5 h-3.5 text-commerce-orange" />
-                        Motor IA:
-                      </span>
-                      {aiUsage && (
-                        <span className="rounded-full bg-slate-100 dark:bg-slate-800/90 px-2.5 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                          {aiUsage.recommendation.title}
-                        </span>
-                      )}
-                      {copilotPrefs && (
-                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Foco: <strong className="text-slate-700 dark:text-slate-200">{copilotPrefs.preferred_niches.slice(0, 2).join(", ")}</strong> • Comissão ≥ {copilotPrefs.min_commission_pct}%
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      {aiUsage?.recommendation.can_switch_to_economic && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await apiFetch("/api/settings", {
-                              method: "PUT",
-                              body: JSON.stringify({
-                                ...settingsForm,
-                                video_engine_mode: "local_only",
-                              }),
-                            });
-                            await refreshWorkspace();
-                            showNotice("Modo Econômico ativado!");
-                          }}
-                          className="press-feedback px-3 py-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-500 text-xs font-semibold hover:bg-amber-500/20"
-                        >
-                          Modo Econômico
-                        </button>
-                      )}
-                      {copilotPrefs && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openCopilotWithPrompt(
-                              "Avalie minha configuração atual (API Shopee, Voz e Meta Diária) e diga o que posso melhorar"
-                            )
-                          }
-                          className="press-feedback inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 hover:border-commerce-orange/50 text-slate-800 dark:text-slate-200 font-semibold px-3 py-1.5 text-xs transition-colors"
-                        >
-                          <Sparkles className="w-3.5 h-3.5 text-commerce-orange" />
-                          Revisar com Copiloto
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-                <SetupGuide
-                  status={setupStatus}
-                  settings={settingsForm}
-                  onSettingsChange={setSettingsForm}
-                  onSave={persistSettings}
-                  saving={savingSettings}
-                  onVerify={handleVerifyKey}
-                  onSetFlag={handleSetFlag}
-                  onGoTo={setStation}
+                <HojeOverviewPanel
+                  productsCount={products.length}
+                  creativesCount={creatives.length}
+                  onNavigate={(t) => setStation(t)}
+                  onNotify={showNotice}
                 />
+                <details className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-4">
+                  <summary className="text-xs font-extrabold cursor-pointer">
+                    Assistente Inicial de Conexões &amp; Chaves (opcional)
+                  </summary>
+                  <div className="mt-4">
+                    <SetupGuide
+                      status={setupStatus}
+                      settings={settingsForm}
+                      onSettingsChange={setSettingsForm}
+                      onSave={persistSettings}
+                      saving={savingSettings}
+                      onVerify={handleVerifyKey}
+                      onSetFlag={handleSetFlag}
+                      onGoTo={setStation}
+                    />
+                  </div>
+                </details>
               </div>
             )}
 

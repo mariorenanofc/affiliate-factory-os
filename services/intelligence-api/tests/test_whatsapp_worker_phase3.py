@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
 
 os.environ["DATABASE_URL"] = ""
 os.environ["POSTGRES_URL"] = ""
+os.environ["MCP_ACCESS_TOKEN"] = "test-admin-token"
 
 import app.database as db_mod
 import app.services.scheduler_service as sched_mod
@@ -27,14 +28,14 @@ sched_mod.now_utc = lambda: CURRENT_NOW
 
 from app.main import app
 
-client = TestClient(app)
+client = TestClient(app, headers={"X-MCP-Token": "test-admin-token"})
 
 
 def test_phase3_worker_heartbeat_qr_and_stale_alert():
     os.environ["MEDIA_WORKER_SECRET"] = "wa-secret-321"
     try:
         # Heartbeat sem token -> 401
-        r_unauth = client.post("/api/whatsapp-worker/heartbeat", json={"state": "connected"})
+        r_unauth = TestClient(app).post("/api/whatsapp-worker/heartbeat", json={"state": "connected"})
         assert r_unauth.status_code == 401
 
         # Heartbeat com QR Code válido

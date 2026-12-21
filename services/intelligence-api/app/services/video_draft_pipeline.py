@@ -6,25 +6,23 @@ from typing import Any, Dict, List, Optional
 
 from app.database import row_to_dict, utc_now_iso
 
-HOOK_VARIATIONS = (
-    "Você ainda perde tempo tentando resolver isso do jeito difícil?",
-    "Olha o detalhe desse item que quase ninguém mostra antes de comprar:",
-    "Se você usa isso no dia a dia, precisa ver como esse modelo facilita:",
-    "Testei na prática e o acabamento desse modelo surpreende:",
-    "Três motivos reais para ter esse item na rotina de casa:",
-)
-
-
 def pick_original_hook(conn: Any, product_title: str) -> str:
     rows = conn.execute(
         "SELECT hook FROM creative_jobs ORDER BY id DESC LIMIT 6"
     ).fetchall()
     recent_hooks = {str(r["hook"] or "").strip().lower() for r in rows}
-    for cand in HOOK_VARIATIONS:
+    short = re.sub(r"\s+", " ", (product_title or "este produto").strip())[:42].rstrip(".,;:- ")
+    candidates = (
+        f"Olha como {short} funciona na prática no dia a dia:",
+        f"Se você precisa organizar melhor usando {short}, repara nesse detalhe:",
+        f"Mostrando de perto o acabamento e o uso real de {short}:",
+        f"O que ninguém te conta antes de comprar {short}:",
+        f"Veja em 15 segundos por que {short} facilita tanto a rotina:",
+    )
+    for cand in candidates:
         if cand.lower() not in recent_hooks:
             return cand
-    short = (product_title or "esse item").strip()[:36]
-    return f"Veja como {short} resolve no uso real:"
+    return f"Demonstração real de {short} em uso:"
 
 
 def build_shopee_safe_caption(title: str) -> str:

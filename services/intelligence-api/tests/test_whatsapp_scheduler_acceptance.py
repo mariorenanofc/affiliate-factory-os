@@ -15,6 +15,7 @@ if str(ROOT) not in sys.path:
 # Garante isolamento total em SQLite temporário (nunca toca no Neon de produção)
 os.environ["DATABASE_URL"] = ""
 os.environ["POSTGRES_URL"] = ""
+os.environ["MCP_ACCESS_TOKEN"] = "test-admin-token"
 
 import app.database as db_mod
 import app.services.scheduler_service as sched_mod
@@ -32,7 +33,7 @@ from app.services.mcp_server import handle_mcp_jsonrpc
 CURRENT_NOW = datetime(2026, 12, 19, 13, 0, 0, tzinfo=timezone.utc)
 sched_mod.now_utc = lambda: CURRENT_NOW
 
-client = TestClient(app)
+client = TestClient(app, headers={"X-MCP-Token": "test-admin-token"})
 
 
 def reset_db():
@@ -311,16 +312,17 @@ def test_10_ssrf_guard_blocks_internal_and_unknown_hosts():
 
 def test_11_worker_auth_fail_closed_and_token_validation():
     os.environ["MEDIA_WORKER_SECRET"] = "test-secret-123"
+    unauth = TestClient(app)
     try:
         # Sem token -> 401
-        r_no_tok = client.get("/api/videos/assets")
+        r_no_tok = unauth.get("/api/videos/assets")
         assert r_no_tok.status_code == 401
-        r_dl_no_tok = client.post("/api/videos/download-url", json={})
+        r_dl_no_tok = unauth.post("/api/videos/download-url", json={})
         assert r_dl_no_tok.status_code == 401
         # Com X-Worker-Token válido -> 200 (assets) ou 400 (payload vazio)
-        r_ok = client.get("/api/videos/assets", headers={"X-Worker-Token": "test-secret-123"})
+        r_ok = unauth.get("/api/videos/assets", headers={"X-Worker-Token": "test-secret-123"})
         assert r_ok.status_code == 200
-        r_dl_ok = client.post("/api/videos/download-url", json={}, headers={"X-Worker-Token": "test-secret-123"})
+        r_dl_ok = unauth.post("/api/videos/download-url", json={}, headers={"X-Worker-Token": "test-secret-123"})
         assert r_dl_ok.status_code == 400
     finally:
         os.environ.pop("MEDIA_WORKER_SECRET", None)

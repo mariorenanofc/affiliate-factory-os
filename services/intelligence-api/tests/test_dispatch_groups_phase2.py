@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
 
 os.environ["DATABASE_URL"] = ""
 os.environ["POSTGRES_URL"] = ""
+os.environ["MCP_ACCESS_TOKEN"] = "test-admin-token"
 
 import app.database as db_mod
 import app.services.dispatch_groups_service as dg_mod
@@ -29,7 +30,7 @@ dg_mod.now_utc = lambda: CURRENT_NOW
 
 from app.main import app
 
-client = TestClient(app)
+client = TestClient(app, headers={"X-MCP-Token": "test-admin-token"})
 
 
 def reset_db():

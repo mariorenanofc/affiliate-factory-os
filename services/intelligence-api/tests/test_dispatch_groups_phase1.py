@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
 
 os.environ["DATABASE_URL"] = ""
 os.environ["POSTGRES_URL"] = ""
+os.environ["MCP_ACCESS_TOKEN"] = "test-admin-token"
 
 import app.database as db_mod
 import app.services.scheduler_service as sched_mod
@@ -28,7 +29,8 @@ sched_mod.now_utc = lambda: CURRENT_NOW
 from app.main import app
 from app.services.dispatch_groups_service import offer_matches_group
 
-client = TestClient(app)
+client = TestClient(app, headers={"X-MCP-Token": "test-admin-token"})
+unauth_client = TestClient(app)
 
 
 def reset_db():
@@ -50,6 +52,17 @@ def reset_db():
 
 def test_phase1_preset_template_preview_and_validation():
     reset_db()
+    # Sem token -> 401 em todas as rotas protegidas testadas pelo Muse
+    assert unauth_client.post("/api/dispatch-groups", json={}).status_code == 401
+    assert unauth_client.post("/api/automation/kill-switch", json={"enabled": True}).status_code == 401
+    assert unauth_client.post("/api/scheduler/batch-action", json={}).status_code == 401
+    assert unauth_client.delete("/api/dispatch-groups/999999").status_code == 401
+    assert unauth_client.get("/api/videos/draft-queue").status_code == 401
+    assert unauth_client.post("/api/videos/trend-draft", json={}).status_code == 401
+    assert unauth_client.post("/api/scheduler", json={}).status_code == 401
+    assert unauth_client.put("/api/settings", json={}).status_code == 401
+    assert unauth_client.get("/api/whatsapp-worker/status").status_code == 401
+
     # Variável desconhecida -> 400
     bad = client.post(
         "/api/dispatch-groups",
