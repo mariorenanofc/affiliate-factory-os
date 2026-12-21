@@ -200,9 +200,32 @@ def test_item5_ml_generate_promotion_fails_without_tag_or_real_price():
     assert err_data["ok"] is False
 
 
+def test_task3_cleanup_incomplete_products():
+    reset_db()
+    assert unauth_client.delete("/api/products/cleanup-incomplete").status_code == 401
+    conn = db_mod.get_conn()
+    conn.execute("DELETE FROM products")
+    conn.execute(
+        """
+        INSERT INTO products (niche_profile_id, title, platform, category, original_url, affiliate_url, price, commission_rate, image_url, created_at)
+        VALUES
+          (1, 'Produto Capturado', 'shopee', 'Geral', 'https://shopee.com.br/a', '', 0, 10, '', '2026-12-21T10:00:00+00:00'),
+          (1, 'Fone Gamer Real', 'mercadolivre', 'Tech', 'https://meli.la/2r249Ds', 'https://meli.la/2r249Ds', 25.99, 10, 'https://img.com/f.jpg', '2026-12-21T10:01:00+00:00')
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    res = client.delete("/api/products/cleanup-incomplete")
+    assert res.status_code == 200 and res.json()["deleted"] == 1
+    prods = client.get("/api/products").json()
+    assert len(prods) == 1 and prods[0]["title"] == "Fone Gamer Real"
+
+
 if __name__ == "__main__":
     test_item8_agent_bridge_flow_and_auth()
     test_item1_register_published_seed_and_7d_dedupe()
     test_item6_media_worker_middleware_rejects_fast_without_token()
     test_item5_ml_generate_promotion_fails_without_tag_or_real_price()
+    test_task3_cleanup_incomplete_products()
     print("ALL 21/12 PENDENCIAS TESTS PASSED!")

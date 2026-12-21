@@ -1054,6 +1054,31 @@ def update_product(product_id: int, req: ProductCreateRequest) -> Dict[str, Any]
     return d
 
 
+@app.delete("/api/products/cleanup-incomplete")
+def cleanup_incomplete_products(request: Request) -> Dict[str, Any]:
+    _verify_admin_access(request)
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            """
+            SELECT id FROM products
+            WHERE LOWER(TRIM(title)) LIKE 'produto capturado%'
+               OR LOWER(TRIM(title)) = 'produto'
+               OR TRIM(title) = ''
+               OR (price <= 0 AND TRIM(image_url) = '')
+            """
+        ).fetchall()
+        ids = [int(r["id"]) for r in rows]
+        for pid in ids:
+            conn.execute("DELETE FROM scheduled_dispatches WHERE product_id = ?", (pid,))
+            conn.execute("DELETE FROM creative_jobs WHERE product_id = ?", (pid,))
+            conn.execute("DELETE FROM products WHERE id = ?", (pid,))
+        conn.commit()
+        return {"ok": True, "deleted": len(ids)}
+    finally:
+        conn.close()
+
+
 @app.delete("/api/products/{product_id}")
 def delete_product(product_id: int) -> Dict[str, Any]:
     conn = get_conn()

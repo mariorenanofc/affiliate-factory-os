@@ -29,7 +29,7 @@ def _request(method: str, path: str, body: Optional[Dict[str, Any]] = None) -> A
     headers = {"X-MCP-Token": token, "Content-Type": "application/json"}
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=75) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as err:
         detail = err.read().decode("utf-8", errors="ignore")

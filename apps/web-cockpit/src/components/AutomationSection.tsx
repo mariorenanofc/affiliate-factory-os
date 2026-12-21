@@ -54,6 +54,7 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
   >("groups");
   const [selectedQueueIds, setSelectedQueueIds] = useState<number[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [queueLoadError, setQueueLoadError] = useState<string>("");
   const [busy, setBusy] = useState<boolean>(false);
 
   // Fila de envios
@@ -113,6 +114,7 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
       mcpRes: { token_preview: string };
     };
     const cached = getSwrCache<AutomationCachePayload>("automation:all");
+    setQueueLoadError("");
     if (cached) {
       setUpcoming(cached.schedRes.upcoming || []);
       setFailedItems(cached.schedRes.failed || []);
@@ -168,7 +170,9 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
       setMonRules(monRes.items || []);
       setMcpTokenPreview(mcpRes.token_preview || "");
     } catch (err: unknown) {
-      if (!cached) onNotify(extrairMensagemErro(err));
+      const msg = extrairMensagemErro(err);
+      setQueueLoadError(msg);
+      if (!cached) onNotify(msg);
     } finally {
       setLoading(false);
     }
@@ -612,7 +616,18 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
                   </div>
                 )}
               </div>
-              {upcoming.filter(filterFn).length === 0 ? (
+              {queueLoadError && upcoming.length === 0 ? (
+                <div className="rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50/80 dark:bg-rose-950/30 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-800 dark:text-rose-200">
+                  <span>Erro ao carregar a fila: {queueLoadError}</span>
+                  <button
+                    type="button"
+                    onClick={() => void loadAll()}
+                    className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold cursor-pointer"
+                  >
+                    Tentar novamente
+                  </button>
+                </div>
+              ) : upcoming.filter(filterFn).length === 0 ? (
                 <p className="text-xs text-slate-500 py-2">Nenhum envio pendente.</p>
               ) : (
                 upcoming.filter(filterFn).map((d) => (

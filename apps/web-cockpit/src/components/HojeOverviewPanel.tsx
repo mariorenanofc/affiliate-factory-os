@@ -3,17 +3,20 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
+  Bot,
   CheckCircle2,
   Clock,
   PauseCircle,
   PlayCircle,
+  RefreshCw,
   Rocket,
   ShieldAlert,
   Smartphone,
   Video,
 } from "lucide-react";
 import { apiFetch } from "../lib/api";
-import { formatarDataPTBR } from "../lib/sanitization";
+import { extrairMensagemErro, formatarDataPTBR } from "../lib/sanitization";
+import type { ScheduledDispatch } from "../types/domain";
 import { WhatsAppConnectionModal } from "./WhatsAppConnectionModal";
 
 interface HojeOverviewPanelProps {
@@ -21,6 +24,23 @@ interface HojeOverviewPanelProps {
   creativesCount: number;
   onNavigate: (target: "hot_offers" | "evaluate" | "automation" | "publish" | "rules") => void;
   onNotify: (msg: string) => void;
+}
+
+interface AgentTaskMessage {
+  id: number;
+  author: string;
+  message: string;
+  created_at: string;
+}
+
+interface AgentTaskItem {
+  id: number;
+  title: string;
+  status: string;
+  priority: string;
+  commit_sha?: string;
+  updated_at: string;
+  messages?: AgentTaskMessage[];
 }
 
 interface OverviewState {
@@ -37,7 +57,20 @@ interface OverviewState {
   draftReviewCount: number;
   filterWarnings: string[];
   nextScheduled: string;
+  upcomingTimeline: ScheduledDispatch[];
+  sentTimeline: ScheduledDispatch[];
+  failedTimeline: ScheduledDispatch[];
 }
+
+const BRIDGE_STATUS_LABEL: Record<string, string> = {
+  open: "Aberta",
+  questions: "Com dúvida",
+  building: "Em construção",
+  to_validate: "Para validar",
+  adjustments: "Ajustes",
+  done: "Concluída",
+  blocked: "Bloqueada",
+};
 
 export function HojeOverviewPanel({
   productsCount,
@@ -46,16 +79,21 @@ export function HojeOverviewPanel({
   onNotify,
 }: HojeOverviewPanelProps) {
   const [data, setData] = useState<OverviewState | null>(null);
+  const [loadError, setLoadError] = useState<string>("");
+  const [bridgeTasks, setBridgeTasks] = useState<AgentTaskItem[]>([]);
+  const [bridgeError, setBridgeError] = useState<string>("");
   const [busy, setBusy] = useState<boolean>(false);
   const [waModalOpen, setWaModalOpen] = useState<boolean>(false);
 
   const loadOverview = useCallback(async () => {
+    setLoadError("");
+    setBridgeError("");
     try {
-      const [grpRes, sumRes, waRes, schedRes, draftRes] = await Promise.all([
+      const [grpRes, sumRes, waRes, schedRes, draftRes, bridgeRes] = await Promise.all([
         apiFetch<{
           items: Array<{ id: number; enabled: boolean }>;
           kill_switch: boolean;
-        }>("/api/dispatch-groups").catch(() => ({ items: [], kill_switch: false })),
+        }>("/api/dispatch-groups"),
         apiFetch<{
           sent_count: number;
           pending_count: number;
@@ -81,12 +119,18 @@ export function HojeOverviewPanel({
           last_heartbeat: "",
         })),
         apiFetch<{
-          upcoming: Array<{ scheduled_for: string; status: string }>;
+          upcoming: ScheduledDispatch[];
+          sent?: ScheduledDispatch[];
+          failed?: ScheduledDispatch[];
           counts?: { pending_total: number; sent_today: number };
-        }>("/api/scheduler").catch(() => ({ upcoming: [], counts: undefined })),
+        }>("/api/scheduler"),
         apiFetch<{ items: Array<{ id: number }> }>("/api/videos/draft-queue").catch(() => ({
           items: [],
         })),
+        apiFetch<{ items: AgentTaskItem[] }>("/api/agent-tasks").catch((err: unknown) => {
+          setBridgeError(extrairMensagemErro(err));
+          return null;
+        }),
       ]);
 
       const nextItem = (schedRes.upcoming || []).find((i) => i.status === "pending");
@@ -110,9 +154,15 @@ export function HojeOverviewPanel({
         draftReviewCount: (draftRes.items || []).length,
         filterWarnings: sumRes.filter_warnings || [],
         nextScheduled: nextItem?.scheduled_for || "",
+        upcomingTimeline: (schedRes.upcoming || []).slice(0, 4),
+        sentTimeline: (schedRes.sent || []).slice(0, 4),
+        failedTimeline: (schedRes.failed || []).slice(0, 3),
       });
-    } catch {
-      // mantém estado anterior em erro transitório
+      if (bridgeRes) {
+        setBridgeTasks(bridgeRes.items || []);
+      }
+    } catch (err: unknown) {
+      setLoadError(extrairMensagemErro(err));
     }
   }, []);
 
@@ -145,6 +195,22 @@ export function HojeOverviewPanel({
 
   return (
     <div className="space-y-5">
+      {/* Erro honesto de leitura */}
+      {loadError && (
+        <div className="rounded-2xl border border-rose-300 dark:border-rose-800 bg-rose-50/90 dark:bg-rose-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-rose-800 dark:text-rose-200">
+            <strong>Não foi possível carregar o painel Hoje:</strong> {loadError}
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadOverview()}
+            className="px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> Tentar novamente
+          </button>
+        </div>
+      )}
+
       {/* Cabeçalho direto ao ponto */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -300,6 +366,169 @@ export function HojeOverviewPanel({
           </div>
         </div>
       )}
+
+      {/* Linha do Tempo Central (postou / vai postar / falhou) */}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+              Linha do Tempo do Grupo
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Acompanhe o que já foi postado, o que vai sair hoje e qualquer falha de envio.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate("automation")}
+            className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold hover:border-orange-500 cursor-pointer"
+          >
+            Abrir fila completa
+          </button>
+        </div>
+
+        <div className="grid md:grid-cols-3 gap-3 text-xs">
+          {/* Próximos */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 space-y-2">
+            <div className="font-extrabold text-orange-500">
+              Vai postar ({data?.pendingCount ?? 0})
+            </div>
+            {!data || data.upcomingTimeline.length === 0 ? (
+              <p className="text-[11px] text-slate-500">Nenhuma oferta na fila.</p>
+            ) : (
+              data.upcomingTimeline.map((item) => (
+                <div key={item.id} className="flex items-center gap-2 border-t border-slate-100 dark:border-slate-800/80 pt-2">
+                  {item.media_url ? (
+                    <img src={item.media_url} alt="" className="w-8 h-8 rounded-lg object-cover shrink-0 bg-slate-100" />
+                  ) : (
+                    <div className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-[9px] font-bold text-slate-400 shrink-0">
+                      IMG
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-bold text-slate-500">
+                      {formatarDataPTBR(item.scheduled_for)}
+                    </div>
+                    <div className="truncate font-semibold text-slate-800 dark:text-slate-200">
+                      {item.payload_text}
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* Enviados */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 space-y-2">
+            <div className="font-extrabold text-emerald-500">
+              Já postado ({data?.sentToday ?? 0} hoje)
+            </div>
+            {!data || data.sentTimeline.length === 0 ? (
+              <p className="text-[11px] text-slate-500">Nenhum envio registrado ainda.</p>
+            ) : (
+              data.sentTimeline.map((item) => (
+                <div key={item.id} className="flex items-center gap-2 border-t border-slate-100 dark:border-slate-800/80 pt-2">
+                  {item.media_url ? (
+                    <img src={item.media_url} alt="" className="w-8 h-8 rounded-lg object-cover shrink-0 bg-slate-100" />
+                  ) : (
+                    <div className="w-8 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 flex items-center justify-center text-[9px] font-bold text-emerald-600 shrink-0">
+                      OK
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-[10px] font-bold text-slate-500">
+                      <span>{formatarDataPTBR(item.sent_at || item.created_at)}</span>
+                      {item.origin === "manual_direct" && (
+                        <span className="px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 text-[9px]">
+                          Publicado manualmente
+                        </span>
+                      )}
+                    </div>
+                    <div className="truncate font-semibold text-slate-800 dark:text-slate-200">
+                      {item.payload_text}
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* Falhas */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 space-y-2">
+            <div className="font-extrabold text-rose-500">
+              Falhou ({data?.failedTimeline.length ?? 0})
+            </div>
+            {!data || data.failedTimeline.length === 0 ? (
+              <p className="text-[11px] text-slate-500">Sem falhas recentes.</p>
+            ) : (
+              data.failedTimeline.map((item) => (
+                <div key={item.id} className="border-t border-slate-100 dark:border-slate-800/80 pt-2 space-y-0.5">
+                  <div className="truncate font-semibold text-slate-800 dark:text-slate-200">
+                    {item.payload_text}
+                  </div>
+                  <div className="text-[10px] text-rose-500 line-clamp-2">
+                    {item.error_message || "Falha no envio"}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Ponte Muse <-> Agente Desenvolvedor visível no painel */}
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-extrabold">
+            <Bot className="w-4 h-4 text-sky-500" />
+            Ponte Muse ↔ Agente Desenvolvedor
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadOverview()}
+            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+          >
+            <RefreshCw className="w-3 h-3" /> Atualizar
+          </button>
+        </div>
+        {bridgeError ? (
+          <div className="text-xs text-rose-500 flex items-center justify-between gap-2">
+            <span>Não foi possível ler a ponte: {bridgeError}</span>
+            <button type="button" onClick={() => void loadOverview()} className="underline font-bold cursor-pointer">
+              Tentar novamente
+            </button>
+          </div>
+        ) : bridgeTasks.length === 0 ? (
+          <p className="text-xs text-slate-500">Nenhuma tarefa registrada na ponte ainda.</p>
+        ) : (
+          <div className="space-y-2">
+            {bridgeTasks.slice(0, 5).map((t) => {
+              const lastMsg = t.messages && t.messages.length > 0 ? t.messages[t.messages.length - 1] : null;
+              return (
+                <div
+                  key={t.id}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 text-xs space-y-1"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      #{t.id} • {t.title}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[10px] font-bold">
+                      {BRIDGE_STATUS_LABEL[t.status] || t.status}
+                    </span>
+                  </div>
+                  {lastMsg && (
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 line-clamp-2">
+                      <strong>{lastMsg.author === "muse" ? "Muse" : lastMsg.author === "dev_agent" ? "Agente" : "Dono"}:</strong>{" "}
+                      {lastMsg.message}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {/* Configuração Guiada em 4 passos */}
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-3">

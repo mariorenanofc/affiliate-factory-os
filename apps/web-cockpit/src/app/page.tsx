@@ -283,6 +283,41 @@ export default function AffiliateGuidedCockpit() {
   const [radar, setRadar] = useState<LiveRadarResponse | null>(null);
   const [advice, setAdvice] = useState<StrategicAdvice | null>(null);
   const [products, setProducts] = useState<ProductItem[]>([]);
+  const [topSemaphore, setTopSemaphore] = useState<{
+    waState: string;
+    pendingTotal: number;
+    sentToday: number;
+    bridgeOpen: number;
+  }>({ waState: "not_configured", pendingTotal: 0, sentToday: 0, bridgeOpen: 0 });
+
+  useEffect(() => {
+    let active = true;
+    const loadTopSemaphore = async () => {
+      try {
+        const [waRes, schedRes, bridgeRes] = await Promise.all([
+          apiFetch<{ state?: string }>("/api/whatsapp-worker/status").catch(() => ({ state: "not_configured" })),
+          apiFetch<{ counts?: { pending_total?: number; sent_today?: number }; upcoming?: unknown[] }>("/api/scheduler").catch(() => null),
+          apiFetch<{ items?: Array<{ status?: string }> }>("/api/agent-tasks").catch(() => null),
+        ]);
+        if (!active) return;
+        const openBridge = (bridgeRes?.items || []).filter(
+          (t) => t.status && t.status !== "done"
+        ).length;
+        setTopSemaphore({
+          waState: waRes?.state || "not_configured",
+          pendingTotal: schedRes?.counts?.pending_total ?? (schedRes?.upcoming?.length || 0),
+          sentToday: schedRes?.counts?.sent_today ?? 0,
+          bridgeOpen: openBridge,
+        });
+      } catch {
+        // mantém último estado do semáforo
+      }
+    };
+    void loadTopSemaphore();
+    return () => {
+      active = false;
+    };
+  }, [station]);
   const [creatives, setCreatives] = useState<CreativeJob[]>([]);
   const [selectedCreative, setSelectedCreative] = useState<CreativeJob | null>(null);
   const [rules, setRules] = useState<CanonicalBusinessRule[]>([]);
@@ -1740,14 +1775,35 @@ export default function AffiliateGuidedCockpit() {
               Affiliate Factory CRM
             </span>
           </div>
-          <button
-            type="button"
-            onClick={toggleTheme}
-            aria-label="Alternar tema"
-            className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-          >
-            {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setStation("start")}
+              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[10px] font-bold"
+              title="Abrir painel Hoje"
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  topSemaphore.waState === "connected"
+                    ? "bg-emerald-500"
+                    : topSemaphore.waState === "qr_ready"
+                    ? "bg-amber-500"
+                    : "bg-slate-400"
+                }`}
+              />
+              <span>
+                {topSemaphore.sentToday} env • {topSemaphore.pendingTotal} fila
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label="Alternar tema"
+              className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+            >
+              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+          </div>
         </div>
         <nav className="flex items-center gap-1.5 overflow-x-auto pb-1">
           {navItems.map((item) => {
@@ -1787,6 +1843,39 @@ export default function AffiliateGuidedCockpit() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setStation("start")}
+              className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[11px] font-bold hover:border-orange-500 transition cursor-pointer"
+              title="Semáforo rápido — clique para abrir Hoje"
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  topSemaphore.waState === "connected"
+                    ? "bg-emerald-500"
+                    : topSemaphore.waState === "qr_ready"
+                    ? "bg-amber-500"
+                    : "bg-slate-400"
+                }`}
+              />
+              <span>
+                {topSemaphore.waState === "connected"
+                  ? "WhatsApp 24h"
+                  : topSemaphore.waState === "qr_ready"
+                  ? "Aguardando QR"
+                  : "Extensão manual"}
+              </span>
+              <span className="text-slate-400">|</span>
+              <span className="font-mono tabular-nums">
+                {topSemaphore.sentToday} env • {topSemaphore.pendingTotal} fila
+              </span>
+              {topSemaphore.bridgeOpen > 0 && (
+                <>
+                  <span className="text-slate-400">|</span>
+                  <span className="text-sky-500">Ponte: {topSemaphore.bridgeOpen}</span>
+                </>
+              )}
+            </button>
             <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 overflow-hidden">
               <a
                 href="/ofertas"
@@ -2768,6 +2857,25 @@ export default function AffiliateGuidedCockpit() {
                         ))}
                       </select>
 
+                      {products.some((p) => p.needs_review) && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const res = await apiFetch<{ deleted: number }>("/api/products/cleanup-incomplete", {
+                                method: "DELETE",
+                              });
+                              setProducts((prev) => prev.filter((p) => !p.needs_review));
+                              showNotice(`${res.deleted} produto(s) genérico(s) incompleto(s) removido(s).`);
+                            } catch (err: unknown) {
+                              showNotice(extrairMensagemErro(err));
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-800 text-xs font-bold cursor-pointer"
+                        >
+                          Limpar genéricos ({products.filter((p) => p.needs_review).length})
+                        </button>
+                      )}
                       <div className="inline-flex bg-slate-100 dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-800">
                         <button
                           type="button"
