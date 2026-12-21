@@ -3169,6 +3169,11 @@ export default function AffiliateGuidedCockpit() {
                                           )}
                                           {isBlocked ? "Bloqueado" : "Liberado"}
                                         </span>
+                                        {prod.needs_review && (
+                                          <span className="font-bold px-1.5 py-0.5 rounded text-[10px] bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+                                            Revisão pendente
+                                          </span>
+                                        )}
                                       </div>
                                     </div>
                                   </div>

@@ -94,6 +94,7 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
   const [allowedVars, setAllowedVars] = useState<string[]>([]);
   const [killSwitch, setKillSwitch] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState<string>("");
   const [busy, setBusy] = useState<boolean>(false);
 
   // Formulário único com preset
@@ -121,6 +122,7 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
   const [waModalOpen, setWaModalOpen] = useState<boolean>(false);
 
   const loadGroups = useCallback(async () => {
+    setLoadError("");
     try {
       const [res, sumRes, waRes] = await Promise.all([
         apiFetch<{
@@ -139,7 +141,9 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
       if (sumRes) setDailySummary(sumRes);
       if (waRes) setWaStatus(waRes);
     } catch (err: unknown) {
-      onNotify(extrairMensagemErro(err));
+      const msg = extrairMensagemErro(err);
+      setLoadError(msg);
+      onNotify(msg);
     } finally {
       setLoading(false);
     }
@@ -394,6 +398,19 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
       <div className="grid md:grid-cols-2 gap-4">
         {loading ? (
           <div className="text-xs text-slate-500">Carregando grupos de disparo...</div>
+        ) : loadError ? (
+          <div className="md:col-span-2 rounded-2xl border border-rose-300 dark:border-rose-800 bg-rose-50/80 dark:bg-rose-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-rose-800 dark:text-rose-200">
+              <strong>Não foi possível carregar os grupos de disparo:</strong> {loadError}
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadGroups()}
+              className="px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer"
+            >
+              Tentar novamente
+            </button>
+          </div>
         ) : groups.length === 0 ? (
           <div className="md:col-span-2 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-5 text-xs text-slate-500">
             Nenhum grupo de disparo criado ainda. Use o formulário abaixo com um preset pronto!

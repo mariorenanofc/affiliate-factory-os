@@ -575,6 +575,7 @@ def build_daily_automation_summary(
     expired_count = 0
     pending_count = 0
     pending_approval_count = 0
+    sending_count = 0
     failures: List[Dict[str, Any]] = []
 
     for r in rows:
@@ -584,6 +585,8 @@ def build_daily_automation_summary(
             pending_count += 1
         elif st == "pending_approval":
             pending_approval_count += 1
+        elif st == "sending":
+            sending_count += 1
         elif ref_dt >= day_start_utc:
             if st == "sent":
                 sent_count += 1
@@ -593,6 +596,7 @@ def build_daily_automation_summary(
             elif st == "expired":
                 expired_count += 1
 
+    pending_total = pending_count + pending_approval_count + sending_count
     return {
         "date_sp": sp_now.strftime("%Y-%m-%d"),
         "generated_at_sp": sp_now.replace(microsecond=0).isoformat(),
@@ -601,6 +605,8 @@ def build_daily_automation_summary(
         "expired_count": expired_count,
         "pending_count": pending_count,
         "pending_approval_count": pending_approval_count,
+        "sending_count": sending_count,
+        "pending_total": pending_total,
         "failures": failures[:10],
         "filter_warnings": filter_warnings or [],
     }

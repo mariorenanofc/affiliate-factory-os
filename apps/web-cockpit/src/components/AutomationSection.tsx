@@ -58,7 +58,14 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
 
   // Fila de envios
   const [upcoming, setUpcoming] = useState<ScheduledDispatch[]>([]);
+  const [failedItems, setFailedItems] = useState<ScheduledDispatch[]>([]);
   const [sentHistory, setSentHistory] = useState<ScheduledDispatch[]>([]);
+  const [queueCounts, setQueueCounts] = useState<{
+    pending_total: number;
+    sent_today: number;
+    failed_total: number;
+  }>({ pending_total: 0, sent_today: 0, failed_total: 0 });
+  const [brokenMediaIds, setBrokenMediaIds] = useState<Record<number, boolean>>({});
   const [channelFilter, setChannelFilter] = useState<"ALL" | "telegram" | "whatsapp_queue">("ALL");
   const [schedChannel, setSchedChannel] = useState<"telegram" | "whatsapp_queue">("telegram");
   const [schedProductId, setSchedProductId] = useState<string>("");
@@ -92,8 +99,14 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
   const historyPageSize = 6;
 
   const loadAll = async () => {
+    type SchedulerResponse = {
+      upcoming: ScheduledDispatch[];
+      failed?: ScheduledDispatch[];
+      sent: ScheduledDispatch[];
+      counts?: { pending_total: number; sent_today: number; failed_total: number };
+    };
     type AutomationCachePayload = {
-      schedRes: { upcoming: ScheduledDispatch[]; sent: ScheduledDispatch[] };
+      schedRes: SchedulerResponse;
       rotRes: { items: AutopilotRoutine[] };
       botRes: { telegram_bot_configured: boolean; telegram_channel_id: string };
       monRes: { items: MonitoringRuleItem[] };
@@ -102,7 +115,15 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
     const cached = getSwrCache<AutomationCachePayload>("automation:all");
     if (cached) {
       setUpcoming(cached.schedRes.upcoming || []);
+      setFailedItems(cached.schedRes.failed || []);
       setSentHistory(cached.schedRes.sent || []);
+      setQueueCounts(
+        cached.schedRes.counts || {
+          pending_total: (cached.schedRes.upcoming || []).length,
+          sent_today: 0,
+          failed_total: (cached.schedRes.failed || []).length,
+        }
+      );
       setRoutines(cached.rotRes.items || []);
       setBotConfigured(Boolean(cached.botRes.telegram_bot_configured));
       setChannelIdInput(cached.botRes.telegram_channel_id || "");
@@ -115,7 +136,7 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
 
     try {
       const [schedRes, rotRes, botRes, monRes, mcpRes] = await Promise.all([
-        apiFetch<{ upcoming: ScheduledDispatch[]; sent: ScheduledDispatch[] }>("/api/scheduler"),
+        apiFetch<SchedulerResponse>("/api/scheduler"),
         apiFetch<{ items: AutopilotRoutine[] }>("/api/autopilot/routines"),
         apiFetch<{
           telegram_bot_configured: boolean;
@@ -132,7 +153,15 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
         mcpRes,
       });
       setUpcoming(schedRes.upcoming || []);
+      setFailedItems(schedRes.failed || []);
       setSentHistory(schedRes.sent || []);
+      setQueueCounts(
+        schedRes.counts || {
+          pending_total: (schedRes.upcoming || []).length,
+          sent_today: 0,
+          failed_total: (schedRes.failed || []).length,
+        }
+      );
       setRoutines(rotRes.items || []);
       setBotConfigured(Boolean(botRes.telegram_bot_configured));
       setChannelIdInput(botRes.telegram_channel_id || "");
@@ -205,6 +234,7 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
     try {
       await apiFetch(`/api/scheduler/${id}`, { method: "DELETE" });
       setUpcoming((p) => p.filter((x) => x.id !== id));
+      setFailedItems((p) => p.filter((x) => x.id !== id));
       setSentHistory((p) => p.filter((x) => x.id !== id));
       onNotify("Item removido da fila.");
     } catch (err: unknown) {
@@ -391,7 +421,7 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
             },
             {
               id: "queue",
-              label: `Fila de Envios (${upcoming.length})`,
+              label: `Fila de Envios (${queueCounts.pending_total || upcoming.length})`,
               icon: CalendarClock,
             },
             {
@@ -601,12 +631,19 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
                         }
                         className="mt-1"
                       />
-                      {d.media_url && (
+                      {d.media_url && !brokenMediaIds[d.id] ? (
                         <img
                           src={d.media_url}
                           alt=""
+                          onError={() =>
+                            setBrokenMediaIds((prev) => ({ ...prev, [d.id]: true }))
+                          }
                           className="w-10 h-10 rounded-lg object-cover border border-slate-300 dark:border-slate-700 shrink-0"
                         />
+                      ) : (
+                        <div className="w-10 h-10 rounded-lg bg-slate-200 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 flex items-center justify-center text-[10px] font-bold text-slate-500 shrink-0">
+                          IMG
+                        </div>
                       )}
                       <div className="space-y-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-2 text-[10px] font-bold text-slate-500">
@@ -644,6 +681,136 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
                 ))
               )}
             </div>
+
+            {failedItems.filter(filterFn).length > 0 && (
+              <div className="space-y-2 pt-3 border-t border-rose-200/80 dark:border-rose-900/40">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-rose-700 dark:text-rose-300">
+                    Falhas &amp; Expirados ({failedItems.filter(filterFn).length})
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          const ids = failedItems.filter(filterFn).map((x) => x.id);
+                          await apiFetch("/api/scheduler/batch-action", {
+                            method: "POST",
+                            body: JSON.stringify({ action: "retry", ids }),
+                          });
+                          onNotify("Itens reenfileirados para novo envio.");
+                          await loadAll();
+                        } catch (err: unknown) {
+                          onNotify(extrairMensagemErro(err));
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[11px] font-bold cursor-pointer"
+                    >
+                      Tentar todas de novo
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          const ids = failedItems.filter(filterFn).map((x) => x.id);
+                          await apiFetch("/api/scheduler/batch-action", {
+                            method: "POST",
+                            body: JSON.stringify({ action: "remove", ids }),
+                          });
+                          onNotify("Falhas removidas da fila.");
+                          await loadAll();
+                        } catch (err: unknown) {
+                          onNotify(extrairMensagemErro(err));
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      Remover todas
+                    </button>
+                  </div>
+                </div>
+                {failedItems.filter(filterFn).map((d) => (
+                  <div
+                    key={d.id}
+                    className="p-3 rounded-xl border border-rose-200 dark:border-rose-900/50 bg-rose-50/50 dark:bg-rose-950/20 flex items-start justify-between gap-3 text-xs"
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      {d.media_url && !brokenMediaIds[d.id] ? (
+                        <img
+                          src={d.media_url}
+                          alt=""
+                          onError={() =>
+                            setBrokenMediaIds((prev) => ({ ...prev, [d.id]: true }))
+                          }
+                          className="w-10 h-10 rounded-lg object-cover border border-rose-200 dark:border-rose-800 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-10 h-10 rounded-lg bg-rose-100 dark:bg-rose-900/40 border border-rose-200 dark:border-rose-800 flex items-center justify-center text-[10px] font-bold text-rose-500 shrink-0">
+                          IMG
+                        </div>
+                      )}
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                          <span className="text-rose-700 dark:text-rose-300 uppercase">
+                            {d.status === "expired" ? "Expirado (TTL)" : "Falhou"}
+                          </span>
+                          <span className="uppercase text-slate-500">{d.channel}</span>
+                          <span className="text-slate-500">
+                            {formatarDataPTBR(d.last_attempt_at || d.created_at)}
+                          </span>
+                        </div>
+                        <p className="text-slate-800 dark:text-slate-200 line-clamp-1">
+                          {d.payload_text}
+                        </p>
+                        <p className="text-[11px] text-rose-700 dark:text-rose-300">
+                          {d.error_message || "Falha no envio anterior."}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            await apiFetch("/api/scheduler/batch-action", {
+                              method: "POST",
+                              body: JSON.stringify({ action: "retry", ids: [d.id] }),
+                            });
+                            onNotify("Item reenfileirado.");
+                            await loadAll();
+                          } catch (err: unknown) {
+                            onNotify(extrairMensagemErro(err));
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        className="px-2 py-1 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-[10px] font-bold cursor-pointer"
+                      >
+                        Tentar de novo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteDispatch(d.id)}
+                        className="p-1.5 text-slate-400 hover:text-rose-600"
+                        title="Remover falha"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
 
             <div className="space-y-2 pt-3 border-t border-slate-200/80 dark:border-white/[0.08]">
               <div className="text-xs font-medium text-slate-500 dark:text-slate-400">

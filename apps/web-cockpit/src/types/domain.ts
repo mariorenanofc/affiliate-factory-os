@@ -129,6 +129,7 @@ export interface ProductItem {
   compliance_status: "approved" | "warning" | "blocked" | string;
   compliance_notes_json: string[];
   source_tag: string;
+  needs_review?: boolean;
 }
 
 export interface UrlInspectionResult {
@@ -467,6 +468,7 @@ export interface ScheduledDispatch {
   scheduled_for: string;
   status: "pending" | "pending_approval" | "sending" | "sent" | "failed" | "expired" | "cancelled";
   sent_at: string;
+  last_attempt_at?: string;
   error_message: string;
   created_at: string;
 }

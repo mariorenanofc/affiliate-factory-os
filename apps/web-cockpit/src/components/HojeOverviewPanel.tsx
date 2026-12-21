@@ -60,11 +60,13 @@ export function HojeOverviewPanel({
           sent_count: number;
           pending_count: number;
           pending_approval_count: number;
+          pending_total?: number;
           filter_warnings: string[];
         }>("/api/automation/daily-summary").catch(() => ({
           sent_count: 0,
           pending_count: 0,
           pending_approval_count: 0,
+          pending_total: 0,
           filter_warnings: [],
         })),
         apiFetch<{
@@ -80,13 +82,20 @@ export function HojeOverviewPanel({
         })),
         apiFetch<{
           upcoming: Array<{ scheduled_for: string; status: string }>;
-        }>("/api/scheduler").catch(() => ({ upcoming: [] })),
+          counts?: { pending_total: number; sent_today: number };
+        }>("/api/scheduler").catch(() => ({ upcoming: [], counts: undefined })),
         apiFetch<{ items: Array<{ id: number }> }>("/api/videos/draft-queue").catch(() => ({
           items: [],
         })),
       ]);
 
       const nextItem = (schedRes.upcoming || []).find((i) => i.status === "pending");
+      const unifiedPending =
+        schedRes.counts?.pending_total ??
+        sumRes.pending_total ??
+        (sumRes.pending_count || 0) + (sumRes.pending_approval_count || 0);
+      const unifiedSentToday = schedRes.counts?.sent_today ?? sumRes.sent_count ?? 0;
+
       setData({
         killSwitch: Boolean(grpRes.kill_switch),
         groupsCount: (grpRes.items || []).length,
@@ -95,8 +104,8 @@ export function HojeOverviewPanel({
         waPhone: waRes.phone || "",
         waAlert: waRes.alert || "",
         waLastHb: waRes.last_heartbeat || "",
-        sentToday: sumRes.sent_count || 0,
-        pendingCount: sumRes.pending_count || 0,
+        sentToday: unifiedSentToday,
+        pendingCount: unifiedPending,
         pendingApprovalCount: sumRes.pending_approval_count || 0,
         draftReviewCount: (draftRes.items || []).length,
         filterWarnings: sumRes.filter_warnings || [],

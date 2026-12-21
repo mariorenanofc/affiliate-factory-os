@@ -770,13 +770,39 @@ def list_products(niche_profile_id: Optional[int] = Query(default=None)) -> List
         rows = conn.execute("SELECT * FROM products ORDER BY id DESC").fetchall()
     conn.close()
     items: List[Dict[str, Any]] = []
+    seen_keys: set[str] = set()
     for r in rows:
         d = row_to_dict(r)
-        if d:
-            earnings = calculate_net_unit_earnings(float(d["price"]), float(d["commission_rate"]))
-            d["net_commission"] = earnings["net_commission"]
-            d["inss_discount"] = earnings["inss_discount"]
-            items.append(d)
+        if not d:
+            continue
+        title_str = str(d.get("title") or "").strip()
+        title_low = title_str.lower()
+        img_str = str(d.get("image_url") or "").strip()
+        price_val = float(d.get("price") or 0)
+        needs_review = (
+            not title_str
+            or title_low.startswith("produto capturado")
+            or title_low == "produto"
+            or price_val <= 0
+            or not img_str
+        )
+        dedup_key = (
+            str(d.get("affiliate_url") or "").strip().lower()
+            or str(d.get("original_url") or "").strip().lower()
+            or title_low
+        )
+        if dedup_key and dedup_key in seen_keys:
+            continue
+        if dedup_key:
+            seen_keys.add(dedup_key)
+
+        earnings = calculate_net_unit_earnings(price_val, float(d["commission_rate"]))
+        d["net_commission"] = earnings["net_commission"]
+        d["inss_discount"] = earnings["inss_discount"]
+        d["needs_review"] = needs_review
+        items.append(d)
+
+    items.sort(key=lambda x: 1 if x.get("needs_review") else 0)
     return items
 
 
@@ -2021,9 +2047,17 @@ async def list_scheduled_dispatches(
     antiban = get_whatsapp_antiban_status(conn)
     conn.close()
 
+    from datetime import timezone
+    from app.services.scheduler_service import SP_TZ, now_utc, parse_iso_utc
+
     all_items = [enrich_dispatch_item(row_to_dict(r)) for r in rows if r is not None]
+    pending_ready = sum(1 for i in all_items if i.get("status") == "pending")
+    pending_approval = sum(1 for i in all_items if i.get("status") == "pending_approval")
+    sending_count = sum(1 for i in all_items if i.get("status") == "sending")
+    pending_total = pending_ready + pending_approval + sending_count
+
     upcoming = [
-        i for i in all_items if i.get("status") in ("pending", "pending_approval", "sending", "failed")
+        i for i in all_items if i.get("status") in ("pending", "pending_approval", "sending")
     ]
     upcoming.sort(key=lambda x: (str(x.get("scheduled_for_utc") or ""), int(x.get("id") or 0)))
     if due_only:
@@ -2031,14 +2065,37 @@ async def list_scheduled_dispatches(
             i for i in upcoming if i.get("status") == "pending" and i.get("is_due")
         ]
 
-    sent_history = [i for i in all_items if i.get("status") in ("sent", "expired")]
+    failed_items = [i for i in all_items if i.get("status") in ("failed", "expired")]
+    failed_items.sort(
+        key=lambda x: (str(x.get("last_attempt_at") or x.get("created_at") or ""), int(x.get("id") or 0)),
+        reverse=True,
+    )
+
+    sent_history = [i for i in all_items if i.get("status") == "sent"]
     sent_history.sort(
         key=lambda x: (str(x.get("sent_at") or x.get("created_at") or ""), int(x.get("id") or 0)),
         reverse=True,
     )
+    sp_now = now_utc().astimezone(SP_TZ)
+    day_start_utc = sp_now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    sent_today = sum(
+        1
+        for i in sent_history
+        if parse_iso_utc(str(i.get("sent_at") or i.get("created_at") or "")) >= day_start_utc
+    )
+
     return {
         "upcoming": upcoming,
+        "failed": failed_items,
         "sent": sent_history,
+        "counts": {
+            "pending_total": pending_total,
+            "pending_ready": pending_ready,
+            "pending_approval": pending_approval,
+            "sending": sending_count,
+            "failed_total": len(failed_items),
+            "sent_today": sent_today,
+        },
         "antiban": antiban,
         "kill_switch": str(cfg.get("automation_kill_switch") or "0") == "1",
     }
@@ -2441,8 +2498,8 @@ def batch_scheduler_action(request: Request, payload: Dict[str, Any]) -> Dict[st
 
     action = str(payload.get("action") or "").strip().lower()
     ids = [int(i) for i in (payload.get("ids") or []) if str(i).isdigit()]
-    if action not in ("approve", "remove") or not ids:
-        raise HTTPException(status_code=400, detail="Informe action ('approve'|'remove') e lista de ids.")
+    if action not in ("approve", "remove", "retry") or not ids:
+        raise HTTPException(status_code=400, detail="Informe action ('approve'|'remove'|'retry') e lista de ids.")
 
     conn = get_conn()
     affected = 0
@@ -2453,6 +2510,13 @@ def batch_scheduler_action(request: Request, payload: Dict[str, Any]) -> Dict[st
         if action == "approve" and row["status"] == "pending_approval":
             audit = _append_audit_entry(row["audit_log_json"], "pending_approval", "pending", origin="panel", reason="Aprovado em lote")
             conn.execute("UPDATE scheduled_dispatches SET status = 'pending', audit_log_json = ? WHERE id = ?", (audit, did))
+            affected += 1
+        elif action == "retry" and row["status"] in ("failed", "expired"):
+            audit = _append_audit_entry(row["audit_log_json"], str(row["status"]), "pending", origin="panel", reason="Reenfileirado manualmente")
+            conn.execute(
+                "UPDATE scheduled_dispatches SET status = 'pending', retry_count = 0, error_message = '', locked_by = '', locked_until = '', audit_log_json = ? WHERE id = ?",
+                (audit, did),
+            )
             affected += 1
         elif action == "remove" and row["status"] in ("pending", "pending_approval", "failed", "expired"):
             conn.execute("DELETE FROM scheduled_dispatches WHERE id = ?", (did,))
