@@ -1620,15 +1620,7 @@ export default function AffiliateGuidedCockpit() {
           </div>
 
           <nav aria-label="Menu principal" className="space-y-2.5">
-            {(
-              [
-                "INÍCIO",
-                "OPERAÇÃO",
-                "AUTOMAÇÃO & DISPARO",
-                "CRESCIMENTO & PÚBLICO",
-                "GESTÃO",
-              ] as const
-            ).map(
+            {(["PRINCIPAL"] as const).map(
               (groupName) => {
                 const groupItems = navItems.filter((i) => i.group === groupName);
                 return (
@@ -1640,14 +1632,14 @@ export default function AffiliateGuidedCockpit() {
                     )}
                     {groupItems.map((item) => {
                       const Icon = item.icon;
-                      const active = station === item.id;
+                      const active = activeNav.id === item.id;
                       return (
                         <button
                           key={item.id}
                           type="button"
                           onClick={() => setStation(item.id)}
                           title={`${item.title} — ${item.subtitle}`}
-                          className={`press-feedback w-full text-left rounded-xl ${
+                          className={`press-feedback cursor-pointer w-full text-left rounded-xl ${
                             sidebarCollapsed ? "px-2 py-1.5 justify-center" : "px-2.5 py-1.5"
                           } transition-colors flex items-center gap-2.5 ${
                             active
