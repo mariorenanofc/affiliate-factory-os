@@ -1,42 +1,39 @@
-# Affiliate Factory OS — WhatsApp Server Worker (Fase 3)
+# Affiliate Factory — WhatsApp Worker 24h (Hetzner CX22)
 
-Serviço isolado em Node.js (`@whiskeysockets/baileys`) para envio automático no grupo próprio do dono sem precisar manter o PC ou Chrome abertos.
+Worker isolado em Node.js + Baileys com sessão persistente em disco (`session_data`), protegido por `WA_WORKER_SECRET` e HTTPS via Caddy (`<IP>.sslip.io` com Let's Encrypt automático).
 
-> **Aviso de risco (AGENTS.md):** Esta é uma automação não oficial. O risco de restrição/banimento do número é mitigado pelas travas obrigatórias (janela 08h–22h BRT, intervalo ≥ 45 min, limite diário, aquecimento gradual, variação de copy e claim atômico), mas **não eliminado**. Use **exclusivamente um número WhatsApp Business dedicado** (nunca seu número pessoal) e mantenha um número administrador reserva no grupo.
+> **Aviso de risco:** esta é uma automação não oficial do WhatsApp Web. Use **sempre um número WhatsApp Business dedicado** (nunca o pessoal), com **ADM reserva no grupo**, respeitando as travas de janela (`08h–22h America/Sao_Paulo`), espaçamento mínimo (`>= 45 min`), limite diário e kill switch global do painel.
 
-## Hospedagem Always-On & Custos Reais
+---
 
-> **Não** rode sessão persistente do WhatsApp no Render Free nem no Cloud Run (eles hibernam e apagam disco efêmero, derrubando a sessão).
+## Subida rápida na Hetzner CX22 (Ubuntu 24.04) — 1 comando
 
-1. **Opção Zero Custo (Recomendada): Oracle Cloud Always Free (VM ARM Ampere A1)**
-   - **Custo:** **R$ 0/mês** para sempre (até 4 OCPUs ARM, 24 GB RAM, 200 GB disco persistente).
-   - **Nota:** Em horários de pico na região São Paulo (`sa-saopaulo-1`), a criação de VM ARM gratuita pode acusar *"Out of host capacity"*; tente `us-ashburn-1` / `us-phoenix-1` ou use a opção paga mínima abaixo.
-2. **Opção Paga Mais Barata (caso Oracle esteja sem capacidade):**
-   - **Hetzner CX22 (~€ 3,79/mês ≈ R$ 22–25/mês)** ou **Contabo / RackNerd (~US$ 4–5/mês)**: VM Linux 24h com volume persistente.
-
-## Como configurar em 5 minutos
+1. Crie uma VPS **CX22** (2 vCPUs, 4 GB RAM, ~€3,79/mês) com **Ubuntu 24.04** e sua chave SSH.
+2. Conecte via SSH na VM (`ssh root@SEU_IP`) e execute:
 
 ```bash
-cd services/whatsapp-worker
-npm install
+curl -fsSL https://raw.githubusercontent.com/mariorenanofc/affiliate-factory-os/main/services/whatsapp-worker/setup-hetzner.sh -o setup-hetzner.sh
+sudo bash setup-hetzner.sh
 ```
 
-Crie as variáveis de ambiente (ou exporte antes de rodar):
+O script instala e configura automaticamente:
+- Node.js 22 + dependências do worker
+- Serviço `systemd` (`whatsapp-worker.service`) rodando em `127.0.0.1:8090`
+- **Caddy** com certificado HTTPS automático (`https://<IP>.sslip.io`) — sem trafegar segredo em HTTP claro
+- Firewall `ufw` liberando apenas `22`, `80` e `443` (porta `8090` bloqueada externamente)
+- Backup diário automático de `session_data` e `.env` em `/var/backups/whatsapp-worker/` (mantém 7 dias; opcionalmente sincronize com `rclone` para fora da VM)
 
-```bash
-export PORT=8090
-export API_BASE="https://affiliate-factory-api.onrender.com"
-export MEDIA_WORKER_BASE="https://affiliate-factory-media-worker-e7rcg65r5q-uc.a.run.app"
-export MEDIA_WORKER_SECRET="SEU_SEGREDO_COMPARTILHADO"
-export WA_WORKER_SECRET="SEU_SEGREDO_COMPARTILHADO"
-export SESSION_DIR="./session_data"
-npm start
-```
+3. Ao final, copie as 2 variáveis exibidas no terminal para o **Render (`affiliate-factory-api` → Environment)**:
+   - `WA_WORKER_URL=https://<IP>.sslip.io`
+   - `WA_WORKER_SECRET=<segredo gerado>`
 
-No **Render (`affiliate-factory-api` → Environment)**, adicione:
-- `WA_WORKER_URL=http://SEU_IP_OU_DOMINIO:8090`
-- `WA_WORKER_SECRET=SEU_SEGREDO_COMPARTILHADO`
+4. No painel **Affiliate Factory → Hoje → WhatsApp do Grupo**, clique em **Conectar por QR Code** e escaneie com o celular do número Business dedicado.
 
-## Como pausar tudo e o que fazer se cair
-- **Pausar na hora:** Clique em **"Pausar Tudo (Kill Switch)"** na aba *Agendar & Piloto → Grupos de Disparo*. O worker para de consumir a fila em menos de 1 minuto.
-- **Se a instância cair:** O worker reconecta automaticamente com backoff exponencial. Se ficar > 15 min offline, o painel exibe alerta vermelho. Enquanto isso, a **Extensão Chrome v1.4.1** continua funcionando como fallback manual sem risco de duplicar (o claim atômico no backend garante um único enviador).
+---
+
+## Comandos úteis de operação
+
+- Ver logs em tempo real: `sudo journalctl -u whatsapp-worker -f`
+- Reiniciar após atualização: `cd /opt/affiliate-factory-os && git pull && sudo systemctl restart whatsapp-worker`
+- Healthcheck local: `curl -fsS http://127.0.0.1:8090/health`
+- Rodar backup manual: `sudo /usr/local/bin/backup-whatsapp-worker.sh`

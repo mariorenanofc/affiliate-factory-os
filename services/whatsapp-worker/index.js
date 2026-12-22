@@ -76,13 +76,17 @@ async function findTargetGroupJid(targetGroupName) {
   return match ? match.jid : null;
 }
 
+function apiHeaders(extra = {}) {
+  const h = { ...extra };
+  if (WA_WORKER_SECRET) h["X-Worker-Token"] = WA_WORKER_SECRET;
+  return h;
+}
+
 async function sendHeartbeatToBackend() {
   try {
-    const headers = { "Content-Type": "application/json" };
-    if (WA_WORKER_SECRET) headers["X-Worker-Token"] = WA_WORKER_SECRET;
     await fetch(`${API_BASE}/api/whatsapp-worker/heartbeat`, {
       method: "POST",
-      headers,
+      headers: apiHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         instance_id: INSTANCE_ID,
         state: connectionState,
@@ -119,7 +123,9 @@ async function processDueQueueOnce() {
   if (processingQueue || connectionState !== "connected" || !sock) return;
   processingQueue = true;
   try {
-    const schedRes = await fetch(`${API_BASE}/api/scheduler?due_only=true`);
+    const schedRes = await fetch(`${API_BASE}/api/scheduler?due_only=true`, {
+      headers: apiHeaders(),
+    });
     if (!schedRes.ok) return;
     const data = await schedRes.json();
     if (data.kill_switch) {
@@ -142,7 +148,7 @@ async function processDueQueueOnce() {
     // 1. Claim atômico no backend
     const claimRes = await fetch(`${API_BASE}/api/scheduler/${dueItem.id}/claim`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: apiHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         instance_id: INSTANCE_ID,
         open_group_title: targetName,
@@ -158,12 +164,15 @@ async function processDueQueueOnce() {
       hbTimer = setInterval(() => {
         void fetch(`${API_BASE}/api/scheduler/${dueItem.id}/heartbeat`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: apiHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ instance_id: INSTANCE_ID }),
         }).catch(() => {});
       }, 45000);
 
       const imgBuf = await downloadImageBuffer(dueItem.media_url);
+      if (!imgBuf) {
+        throw new Error("Imagem obrigatória ausente para disparo no grupo.");
+      }
       const sentMsg = await sock.sendMessage(groupJid, {
         image: imgBuf,
         caption: dueItem.payload_text,
@@ -175,13 +184,13 @@ async function processDueQueueOnce() {
       // 3. Confirma envio com dono do claim
       await fetch(`${API_BASE}/api/scheduler/${dueItem.id}/mark-sent`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: apiHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ instance_id: INSTANCE_ID, confirmed_dom: true }),
       });
     } catch (sendErr) {
       await fetch(`${API_BASE}/api/scheduler/${dueItem.id}/fail`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: apiHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           instance_id: INSTANCE_ID,
           error_message: `Worker Baileys: ${sendErr.message}`,
