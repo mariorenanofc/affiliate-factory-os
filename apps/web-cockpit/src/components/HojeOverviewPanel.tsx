@@ -80,16 +80,18 @@ export function HojeOverviewPanel({
 }: HojeOverviewPanelProps) {
   const [data, setData] = useState<OverviewState | null>(null);
   const [loadError, setLoadError] = useState<string>("");
+  const [wakingServer, setWakingServer] = useState<boolean>(false);
   const [bridgeTasks, setBridgeTasks] = useState<AgentTaskItem[]>([]);
   const [bridgeError, setBridgeError] = useState<string>("");
   const [busy, setBusy] = useState<boolean>(false);
   const [waModalOpen, setWaModalOpen] = useState<boolean>(false);
 
-  const loadOverview = useCallback(async () => {
+  const loadOverview = useCallback(async (isRetry = false) => {
     setLoadError("");
     setBridgeError("");
-    try {
-      const [grpRes, sumRes, waRes, schedRes, draftRes, bridgeRes] = await Promise.all([
+    if (!isRetry) setWakingServer(false);
+    const [grpSettled, sumSettled, waSettled, schedSettled, draftSettled, bridgeSettled] =
+      await Promise.allSettled([
         apiFetch<{
           items: Array<{ id: number; enabled: boolean }>;
           kill_switch: boolean;
@@ -100,39 +102,72 @@ export function HojeOverviewPanel({
           pending_approval_count: number;
           pending_total?: number;
           filter_warnings: string[];
-        }>("/api/automation/daily-summary").catch(() => ({
-          sent_count: 0,
-          pending_count: 0,
-          pending_approval_count: 0,
-          pending_total: 0,
-          filter_warnings: [],
-        })),
+        }>("/api/automation/daily-summary"),
         apiFetch<{
           state: string;
           phone: string;
           alert: string;
           last_heartbeat: string;
-        }>("/api/whatsapp-worker/status").catch(() => ({
-          state: "not_configured",
-          phone: "",
-          alert: "",
-          last_heartbeat: "",
-        })),
+        }>("/api/whatsapp-worker/status"),
         apiFetch<{
           upcoming: ScheduledDispatch[];
           sent?: ScheduledDispatch[];
           failed?: ScheduledDispatch[];
+          kill_switch?: boolean;
           counts?: { pending_total: number; sent_today: number };
         }>("/api/scheduler"),
-        apiFetch<{ items: Array<{ id: number }> }>("/api/videos/draft-queue").catch(() => ({
-          items: [],
-        })),
-        apiFetch<{ items: AgentTaskItem[] }>("/api/agent-tasks").catch((err: unknown) => {
-          setBridgeError(extrairMensagemErro(err));
-          return null;
-        }),
+        apiFetch<{ items: Array<{ id: number }> }>("/api/videos/draft-queue"),
+        apiFetch<{ items: AgentTaskItem[] }>("/api/agent-tasks"),
       ]);
 
+    const coreFailed =
+      grpSettled.status === "rejected" && schedSettled.status === "rejected";
+    if (coreFailed) {
+      if (!isRetry) {
+        setWakingServer(true);
+        window.setTimeout(() => {
+          void loadOverview(true);
+        }, 3000);
+        return;
+      }
+      setWakingServer(false);
+      setLoadError(extrairMensagemErro(schedSettled.reason));
+    } else {
+      setWakingServer(false);
+    }
+
+    const grpRes =
+      grpSettled.status === "fulfilled"
+        ? grpSettled.value
+        : { items: [], kill_switch: false };
+    const sumRes =
+      sumSettled.status === "fulfilled"
+        ? sumSettled.value
+        : {
+            sent_count: 0,
+            pending_count: 0,
+            pending_approval_count: 0,
+            pending_total: 0,
+            filter_warnings: [],
+          };
+    const waRes =
+      waSettled.status === "fulfilled"
+        ? waSettled.value
+        : { state: "not_configured", phone: "", alert: "", last_heartbeat: "" };
+    const schedRes =
+      schedSettled.status === "fulfilled"
+        ? schedSettled.value
+        : { upcoming: [], sent: [], failed: [], counts: undefined, kill_switch: undefined };
+    const draftRes =
+      draftSettled.status === "fulfilled" ? draftSettled.value : { items: [] };
+
+    if (bridgeSettled.status === "fulfilled") {
+      setBridgeTasks(bridgeSettled.value.items || []);
+    } else {
+      setBridgeError(extrairMensagemErro(bridgeSettled.reason));
+    }
+
+    if (!coreFailed) {
       const nextItem = (schedRes.upcoming || []).find((i) => i.status === "pending");
       const unifiedPending =
         schedRes.counts?.pending_total ??
@@ -141,7 +176,9 @@ export function HojeOverviewPanel({
       const unifiedSentToday = schedRes.counts?.sent_today ?? sumRes.sent_count ?? 0;
 
       setData({
-        killSwitch: Boolean(grpRes.kill_switch),
+        killSwitch: Boolean(
+          grpSettled.status === "fulfilled" ? grpRes.kill_switch : schedRes.kill_switch
+        ),
         groupsCount: (grpRes.items || []).length,
         activeGroupsCount: (grpRes.items || []).filter((g) => g.enabled).length,
         waState: waRes.state || "not_configured",
@@ -158,11 +195,6 @@ export function HojeOverviewPanel({
         sentTimeline: (schedRes.sent || []).slice(0, 4),
         failedTimeline: (schedRes.failed || []).slice(0, 3),
       });
-      if (bridgeRes) {
-        setBridgeTasks(bridgeRes.items || []);
-      }
-    } catch (err: unknown) {
-      setLoadError(extrairMensagemErro(err));
     }
   }, []);
 
@@ -171,16 +203,15 @@ export function HojeOverviewPanel({
   }, [loadOverview]);
 
   const toggleKillSwitch = async () => {
-    if (!data) return;
     setBusy(true);
     try {
-      const next = !data.killSwitch;
+      const next = !(data?.killSwitch ?? false);
       await apiFetch("/api/automation/kill-switch", {
         method: "POST",
         body: JSON.stringify({ enabled: next }),
       });
       onNotify(next ? "Automação pausada imediatamente." : "Automação ligada com proteção anti-ban.");
-      await loadOverview();
+      await loadOverview(true);
     } catch {
       onNotify("Não foi possível alterar o estado da automação.");
     } finally {
@@ -195,7 +226,13 @@ export function HojeOverviewPanel({
 
   return (
     <div className="space-y-5">
-      {/* Erro honesto de leitura */}
+      {/* Cold start / Erro honesto de leitura */}
+      {wakingServer && !loadError && (
+        <div className="rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50/90 dark:bg-amber-950/30 p-3 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
+          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+          Acordando servidor (Render)... tentando novamente automaticamente.
+        </div>
+      )}
       {loadError && (
         <div className="rounded-2xl border border-rose-300 dark:border-rose-800 bg-rose-50/90 dark:bg-rose-950/30 p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="text-xs text-rose-800 dark:text-rose-200">
@@ -221,28 +258,26 @@ export function HojeOverviewPanel({
             Confira em 10 segundos se o WhatsApp está conectado, quantas ofertas saem hoje e se há algo aguardando sua aprovação.
           </p>
         </div>
-        {data && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void toggleKillSwitch()}
-            className={`px-4 py-2.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer ${
-              data.killSwitch
-                ? "bg-emerald-600 text-white"
-                : "bg-rose-600 text-white"
-            }`}
-          >
-            {data.killSwitch ? (
-              <>
-                <PlayCircle className="w-4 h-4" /> Ligar Automação
-              </>
-            ) : (
-              <>
-                <PauseCircle className="w-4 h-4" /> Pausar Tudo Agora
-              </>
-            )}
-          </button>
-        )}
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void toggleKillSwitch()}
+          className={`px-4 py-2.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer ${
+            data?.killSwitch
+              ? "bg-emerald-600 text-white"
+              : "bg-rose-600 text-white"
+          }`}
+        >
+          {data?.killSwitch ? (
+            <>
+              <PlayCircle className="w-4 h-4" /> Ligar Automação
+            </>
+          ) : (
+            <>
+              <PauseCircle className="w-4 h-4" /> Pausar Tudo Agora
+            </>
+          )}
+        </button>
       </div>
 
       {/* Semáforo de Saúde (4 cards simples) */}
@@ -421,7 +456,7 @@ export function HojeOverviewPanel({
           {/* Enviados */}
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 space-y-2">
             <div className="font-extrabold text-emerald-500">
-              Já postado ({data?.sentToday ?? 0} hoje)
+              Já postado ({data?.sentToday ?? 0} hoje • {data?.sentTimeline.length ?? 0} recentes)
             </div>
             {!data || data.sentTimeline.length === 0 ? (
               <p className="text-[11px] text-slate-500">Nenhum envio registrado ainda.</p>

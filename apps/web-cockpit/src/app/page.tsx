@@ -1792,7 +1792,7 @@ export default function AffiliateGuidedCockpit() {
                 }`}
               />
               <span>
-                {topSemaphore.sentToday} env • {topSemaphore.pendingTotal} fila
+                {topSemaphore.sentToday} hoje • {topSemaphore.pendingTotal} na fila
               </span>
             </button>
             <button
@@ -1867,7 +1867,7 @@ export default function AffiliateGuidedCockpit() {
               </span>
               <span className="text-slate-400">|</span>
               <span className="font-mono tabular-nums">
-                {topSemaphore.sentToday} env • {topSemaphore.pendingTotal} fila
+                {topSemaphore.sentToday} hoje • {topSemaphore.pendingTotal} na fila
               </span>
               {topSemaphore.bridgeOpen > 0 && (
                 <>
