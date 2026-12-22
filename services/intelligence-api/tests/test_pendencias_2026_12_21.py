@@ -222,10 +222,22 @@ def test_task3_cleanup_incomplete_products():
     assert len(prods) == 1 and prods[0]["title"] == "Fone Gamer Real"
 
 
+def test_task5_scheduler_disabled_flag():
+    os.environ["SCHEDULER_ENABLED"] = "false"
+    try:
+        h = client.get("/health")
+        assert h.status_code == 200 and h.json()["scheduler_enabled"] is False
+        af = client.post("/api/dispatch-groups/auto-fill", json={})
+        assert af.status_code == 503
+    finally:
+        os.environ.pop("SCHEDULER_ENABLED", None)
+
+
 if __name__ == "__main__":
     test_item8_agent_bridge_flow_and_auth()
     test_item1_register_published_seed_and_7d_dedupe()
     test_item6_media_worker_middleware_rejects_fast_without_token()
     test_item5_ml_generate_promotion_fails_without_tag_or_real_price()
     test_task3_cleanup_incomplete_products()
+    test_task5_scheduler_disabled_flag()
     print("ALL 21/12 PENDENCIAS TESTS PASSED!")

@@ -174,6 +174,15 @@ async def _automation_scheduler_loop() -> None:
         await asyncio.sleep(60)
 
 
+def is_scheduler_enabled() -> bool:
+    return str(os.environ.get("SCHEDULER_ENABLED") or "true").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
 @app.on_event("startup")
 async def _startup_background_services() -> None:
     global _scheduler_task
@@ -186,7 +195,7 @@ async def _startup_background_services() -> None:
     except Exception:
         pass
     await asyncio.to_thread(ensure_ollama_running)
-    if _scheduler_task is None or _scheduler_task.done():
+    if is_scheduler_enabled() and (_scheduler_task is None or _scheduler_task.done()):
         _scheduler_task = asyncio.create_task(_automation_scheduler_loop())
 
 
@@ -239,6 +248,7 @@ def health_check() -> Dict[str, Any]:
     cfg = get_all_settings()
     return {
         "status": "online",
+        "scheduler_enabled": is_scheduler_enabled(),
         "capabilities": {
             "gemini_active": bool(cfg.get("gemini_api_key")),
             "shopee_api_active": bool(cfg.get("shopee_app_id") and cfg.get("shopee_app_secret")),
@@ -2621,6 +2631,11 @@ def auto_fill_dispatch_groups_endpoint(request: Request, payload: Optional[Dict[
     _verify_admin_access(request)
     from app.services.dispatch_groups_service import auto_fill_all_dispatch_groups
 
+    if not is_scheduler_enabled():
+        raise HTTPException(
+            status_code=503,
+            detail="Scheduler desativado nesta instância (SCHEDULER_ENABLED=false).",
+        )
     if str(get_all_settings().get("automation_kill_switch") or "0") == "1":
         raise HTTPException(status_code=503, detail="Kill Switch Global ativo: auto-preenchimento pausado.")
     body = payload or {}

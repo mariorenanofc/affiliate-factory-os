@@ -6,6 +6,7 @@
   "permissions": ["activeTab", "scripting", "storage"],
   "host_permissions": [
     "https://affiliate-factory-api.onrender.com/*",
+    "https://api.62.238.116.186.sslip.io/*",
     "http://127.0.0.1:8000/*",
     "http://localhost:8000/*",
     "https://web.whatsapp.com/*",

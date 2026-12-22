@@ -300,6 +300,10 @@ export default function AffiliateGuidedCockpit() {
           apiFetch<{ items?: Array<{ status?: string }> }>("/api/agent-tasks").catch(() => null),
         ]);
         if (!active) return;
+        if (schedRes) {
+          setApiOnline(true);
+          setConnectionError("");
+        }
         const openBridge = (bridgeRes?.items || []).filter(
           (t) => t.status && t.status !== "done"
         ).length;
@@ -654,6 +658,11 @@ export default function AffiliateGuidedCockpit() {
     } catch (err: unknown) {
       setApiOnline(false);
       setConnectionError(extrairMensagemErro(err));
+      if (!firstLoadDone.current) {
+        window.setTimeout(() => {
+          void refreshWorkspace();
+        }, 3500);
+      }
     } finally {
       setInitialLoading(false);
     }
@@ -1726,7 +1735,7 @@ export default function AffiliateGuidedCockpit() {
             <div className="bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-3">
               <div className="flex items-center justify-between text-[11px] font-semibold">
                 <span className="text-slate-600 dark:text-slate-400">
-                  Meta de hoje
+                  Meta de vídeos hoje
                 </span>
                 <span className="font-mono tabular-nums text-commerce-orange">
                   {dailyDone}/{dailyTarget}
