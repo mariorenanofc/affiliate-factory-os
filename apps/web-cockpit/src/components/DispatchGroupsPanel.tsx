@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Pause, Play, Plus, QrCode, ShieldAlert, Trash2, Zap } from "lucide-react";
 import { apiFetch } from "../lib/api";
 import { extrairMensagemErro, formatarDataPTBR } from "../lib/sanitization";
@@ -99,7 +99,9 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
   const [busy, setBusy] = useState<boolean>(false);
 
   // Formulário único com preset
+  const formRef = useRef<HTMLFormElement | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
   const [presetKey, setPresetKey] = useState<string>("vip_safe");
   const [name, setName] = useState<string>("Grupo VIP — Seguro");
   const [targetGroup, setTargetGroup] = useState<string>("");
@@ -114,6 +116,7 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
   const [minSales, setMinSales] = useState<number>(50);
   const [kwReq, setKwReq] = useState<string>("");
   const [kwBlk, setKwBlk] = useState<string>("ebook, digital, curso");
+  const [stores, setStores] = useState<string[]>(["shopee"]);
   const [dailyLimit, setDailyLimit] = useState<number>(6);
   const [windowStart, setWindowStart] = useState<string>("08:00");
   const [windowEnd, setWindowEnd] = useState<string>("22:00");
@@ -191,7 +194,9 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
     setPriceMin(p.price_min);
     setPriceMax(p.price_max);
     setMinSales(p.min_sales);
+    setKwReq("");
     setKwBlk((p.keywords_blocked || []).join(", "));
+    setStores(p.stores && p.stores.length ? p.stores : ["shopee"]);
     setDailyLimit(p.daily_limit);
     setWindowStart(p.window_start);
     setWindowEnd(p.window_end);
@@ -199,6 +204,43 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
     setApprovalMode(p.approval_mode);
     setTtlHours(p.queue_ttl_hours);
     setTemplate(p.template);
+  };
+
+  const startEditing = (g: DispatchGroupItem) => {
+    setEditingId(g.id);
+    setPresetKey(g.preset_key || "vip_safe");
+    setName(g.name || "");
+    setTargetGroup(g.target_group || "");
+    setTargetGroupJid(g.target_group_jid || "");
+    setWaGroupSearch("");
+    setMinDiscount(g.min_discount_pct ?? 15);
+    setPriceMin(g.price_min ?? 15);
+    setPriceMax(g.price_max ?? 120);
+    setMinSales(g.min_sales ?? 50);
+    setKwReq((g.keywords_required || []).join(", "));
+    setKwBlk((g.keywords_blocked || []).join(", "));
+    setStores(g.stores && g.stores.length ? g.stores : ["shopee"]);
+    setDailyLimit(g.daily_limit ?? 6);
+    setWindowStart(g.window_start || "08:00");
+    setWindowEnd(g.window_end || "22:00");
+    setMinInterval(g.min_interval_minutes ?? 45);
+    setApprovalMode(g.approval_mode === "auto" ? "auto" : "manual");
+    setTtlHours(g.queue_ttl_hours ?? 12);
+    setTemplate(g.template || DEFAULT_TPL);
+    setPreviewText("");
+    setShowAdvanced(true);
+    requestAnimationFrame(() => {
+      formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  };
+
+  const cancelEditing = () => {
+    setEditingId(null);
+    setWaGroupSearch("");
+    setTargetGroupJid("");
+    setPreviewText("");
+    setShowAdvanced(false);
+    applyPreset("vip_safe");
   };
 
   const handlePreview = async () => {
@@ -233,7 +275,7 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
         min_sales: minSales,
         keywords_required: kwReq.split(",").map((s) => s.trim()).filter(Boolean),
         keywords_blocked: kwBlk.split(",").map((s) => s.trim()).filter(Boolean),
-        stores: ["shopee"],
+        stores: stores.length ? stores : ["shopee"],
         daily_limit: dailyLimit,
         window_start: windowStart,
         window_end: windowEnd,
@@ -255,7 +297,7 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
         });
         onNotify("Grupo de disparo criado com padrões seguros!");
       }
-      setEditingId(null);
+      cancelEditing();
       await loadGroups();
     } catch (err: unknown) {
       onNotify(extrairMensagemErro(err));
@@ -560,26 +602,7 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setEditingId(g.id);
-                    setPresetKey(g.preset_key);
-                    setName(g.name);
-                    setTargetGroup(g.target_group);
-                    setTargetGroupJid(g.target_group_jid || "");
-                    setMinDiscount(g.min_discount_pct);
-                    setPriceMin(g.price_min);
-                    setPriceMax(g.price_max);
-                    setMinSales(g.min_sales);
-                    setKwReq((g.keywords_required || []).join(", "));
-                    setKwBlk((g.keywords_blocked || []).join(", "));
-                    setDailyLimit(g.daily_limit);
-                    setWindowStart(g.window_start);
-                    setWindowEnd(g.window_end);
-                    setMinInterval(g.min_interval_minutes);
-                    setApprovalMode(g.approval_mode);
-                    setTtlHours(g.queue_ttl_hours);
-                    setTemplate(g.template);
-                  }}
+                  onClick={() => startEditing(g)}
                   className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-300 dark:border-slate-700 cursor-pointer"
                 >
                   Editar
@@ -602,33 +625,42 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
 
       {/* Formulário único com Presets */}
       <form
+        ref={formRef}
         onSubmit={handleSave}
-        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 space-y-4"
+        className={`rounded-2xl border bg-white dark:bg-[#111827] p-5 space-y-4 ${
+          editingId ? "border-orange-500/60" : "border-slate-200 dark:border-slate-800"
+        }`}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h4 className="text-sm font-extrabold">
-            {editingId ? `Editando Grupo #${editingId}` : "Novo Grupo de Disparo"}
+            {editingId ? `Editando Grupo #${editingId}: ${name}` : "Novo Grupo de Disparo"}
           </h4>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => applyPreset("vip_safe")}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
-                presetKey === "vip_safe" ? "bg-orange-600 text-white" : "bg-slate-100 dark:bg-slate-800"
-              }`}
-            >
-              Preset: Grupo VIP — Seguro
-            </button>
-            <button
-              type="button"
-              onClick={() => applyPreset("vip_growth")}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
-                presetKey === "vip_growth" ? "bg-orange-600 text-white" : "bg-slate-100 dark:bg-slate-800"
-              }`}
-            >
-              Preset: Grupo VIP — Crescimento
-            </button>
-          </div>
+          {editingId ? (
+            <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-orange-500/10 text-orange-500 border border-orange-500/30">
+              Valores salvos carregados — selecione o grupo e salve
+            </span>
+          ) : (
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => applyPreset("vip_safe")}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                  presetKey === "vip_safe" ? "bg-orange-600 text-white" : "bg-slate-100 dark:bg-slate-800"
+                }`}
+              >
+                Preset: Grupo VIP — Seguro
+              </button>
+              <button
+                type="button"
+                onClick={() => applyPreset("vip_growth")}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                  presetKey === "vip_growth" ? "bg-orange-600 text-white" : "bg-slate-100 dark:bg-slate-800"
+                }`}
+              >
+                Preset: Grupo VIP — Crescimento
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="grid sm:grid-cols-3 gap-3 text-xs">
@@ -674,6 +706,11 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
                   ? "Conecte o WhatsApp para listar os grupos..."
                   : "Selecione um grupo da conta..."}
               </option>
+              {targetGroupJid && !waGroups.some((wg) => wg.jid === targetGroupJid) && (
+                <option value={targetGroupJid}>
+                  {targetGroup || targetGroupJid} (JID salvo)
+                </option>
+              )}
               {waGroups
                 .filter((wg) =>
                   !waGroupSearch.trim()
@@ -686,6 +723,11 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
                   </option>
                 ))}
             </select>
+            {editingId && !targetGroupJid && targetGroup && (
+              <p className="text-[10px] text-amber-500 mt-1">
+                Grupo salvo sem JID: &quot;{targetGroup}&quot; — selecione o grupo real acima para vincular.
+              </p>
+            )}
             {waGroupsError && (
               <p className="text-[10px] text-amber-500 mt-1">{waGroupsError}</p>
             )}
@@ -709,7 +751,11 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
           </div>
         </div>
 
-        <details className="rounded-xl border border-slate-200 dark:border-slate-800 p-3">
+        <details
+          open={showAdvanced}
+          onToggle={(e) => setShowAdvanced(e.currentTarget.open)}
+          className="rounded-xl border border-slate-200 dark:border-slate-800 p-3"
+        >
           <summary className="text-xs font-bold cursor-pointer">
             Ajustes finos (opcional — descontos, preços, palavras bloqueadas, horários e mensagem)
           </summary>
@@ -855,7 +901,7 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
           {editingId && (
             <button
               type="button"
-              onClick={() => setEditingId(null)}
+              onClick={cancelEditing}
               className="px-3 py-2 rounded-xl text-xs font-bold text-slate-500 cursor-pointer"
             >
               Cancelar edição
