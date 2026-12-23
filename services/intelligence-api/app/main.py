@@ -2702,6 +2702,9 @@ def get_daily_automation_summary(request: Request) -> Dict[str, Any]:
     return summary
 
 
+_WA_STATUS_CACHE: Dict[str, Any] = {"ts": 0.0, "payload": None}
+
+
 @app.post("/api/whatsapp-worker/heartbeat")
 def whatsapp_worker_heartbeat(request: Request, payload: Dict[str, Any]) -> Dict[str, Any]:
     _verify_wa_worker_or_admin_token(request)
@@ -2711,6 +2714,9 @@ def whatsapp_worker_heartbeat(request: Request, payload: Dict[str, Any]) -> Dict
     state = sanitizar_texto_livre(str(payload.get("state") or "disconnected"), 32)
     phone = sanitizar_texto_livre(str(payload.get("phone") or ""), 40)
     qr_data = str(payload.get("qr_data_url") or "")[:30000]
+    qr_gen = str(payload.get("qr_generated_at") or "")[:40]
+    qr_exp = str(payload.get("qr_expires_at") or "")[:40]
+    qr_seq = str(int(payload.get("qr_sequence") or 0))
     last_error = sanitizar_texto_livre(str(payload.get("last_error") or ""), 250)
     groups = payload.get("groups") if isinstance(payload.get("groups"), list) else []
     update_settings(
@@ -2718,11 +2724,16 @@ def whatsapp_worker_heartbeat(request: Request, payload: Dict[str, Any]) -> Dict
             "wa_worker_state": state,
             "wa_worker_phone": phone,
             "wa_worker_qr_data_url": qr_data if state == "qr_ready" else "",
+            "wa_worker_qr_generated_at": qr_gen if state == "qr_ready" else "",
+            "wa_worker_qr_expires_at": qr_exp if state == "qr_ready" else "",
+            "wa_worker_qr_sequence": qr_seq,
             "wa_worker_last_heartbeat": now_iso,
             "wa_worker_last_error": last_error,
             "wa_worker_groups_json": json.dumps(groups[:20], ensure_ascii=False),
         }
     )
+    _WA_STATUS_CACHE["ts"] = 0.0
+    _WA_STATUS_CACHE["payload"] = None
     return {"ok": True, "recorded_at": now_iso}
 
 
@@ -2731,19 +2742,28 @@ async def whatsapp_worker_status(request: Request) -> Dict[str, Any]:
     _verify_admin_access(request)
     from app.services.scheduler_service import now_utc, parse_iso_utc
 
+    now_ts = time.time()
     wa_url = str(os.environ.get("WA_WORKER_URL") or "").strip().rstrip("/")
     wa_secret = str(os.environ.get("WA_WORKER_SECRET") or os.environ.get("MEDIA_WORKER_SECRET") or "").strip()
 
     live_data: Optional[Dict[str, Any]] = None
-    if wa_url:
+    data_source = "cache/heartbeat"
+    cached_payload = _WA_STATUS_CACHE.get("payload")
+    if wa_url and cached_payload is not None and (now_ts - float(_WA_STATUS_CACHE.get("ts") or 0.0)) < 3.0:
+        live_data = cached_payload
+        data_source = "cache/heartbeat"
+    elif wa_url:
         import httpx
 
         try:
             headers = {"X-Worker-Token": wa_secret} if wa_secret else {}
-            async with httpx.AsyncClient(timeout=8.0) as client_http:
+            async with httpx.AsyncClient(timeout=2.5) as client_http:
                 r = await client_http.get(f"{wa_url}/status", headers=headers)
             if r.status_code == 200:
                 live_data = r.json()
+                _WA_STATUS_CACHE["ts"] = now_ts
+                _WA_STATUS_CACHE["payload"] = live_data
+                data_source = "live"
         except Exception:
             live_data = None
 
@@ -2751,6 +2771,9 @@ async def whatsapp_worker_status(request: Request) -> Dict[str, Any]:
     state = str((live_data or {}).get("state") or cfg.get("wa_worker_state") or "not_configured")
     phone = str((live_data or {}).get("phone") or cfg.get("wa_worker_phone") or "")
     qr_url = str((live_data or {}).get("qr_data_url") or cfg.get("wa_worker_qr_data_url") or "")
+    qr_gen = str((live_data or {}).get("qr_generated_at") or cfg.get("wa_worker_qr_generated_at") or "")
+    qr_exp = str((live_data or {}).get("qr_expires_at") or cfg.get("wa_worker_qr_expires_at") or "")
+    qr_seq = int((live_data or {}).get("qr_sequence") or cfg.get("wa_worker_qr_sequence") or 0)
     last_hb = str((live_data or {}).get("last_heartbeat_sent_at") or cfg.get("wa_worker_last_heartbeat") or "")
     last_err = str((live_data or {}).get("last_error") or cfg.get("wa_worker_last_error") or "")
 
@@ -2761,26 +2784,39 @@ async def whatsapp_worker_status(request: Request) -> Dict[str, Any]:
         except Exception:
             groups = []
 
+    utc_now = now_utc()
+    hb_age_sec: Optional[int] = None
     alert = ""
     if last_hb:
-        age_sec = (now_utc() - parse_iso_utc(last_hb)).total_seconds()
-        if age_sec > 900:
+        hb_age_sec = max(0, int((utc_now - parse_iso_utc(last_hb)).total_seconds()))
+        if hb_age_sec > 900:
             state = "disconnected"
-            alert = f"Instância WhatsApp sem heartbeat há {int(age_sec // 60)} min (>15 min). Verifique o serviço."
+            alert = f"Instância WhatsApp sem heartbeat há {int(hb_age_sec // 60)} min (>15 min). Verifique o serviço."
     elif wa_url and state == "disconnected":
         alert = "Instância WhatsApp desconectada. Gere um novo QR Code ou reinicie o worker."
 
-    return {
+    qr_age_sec: Optional[int] = (live_data or {}).get("qr_age_seconds")
+    if qr_age_sec is None and state == "qr_ready" and qr_gen:
+        qr_age_sec = max(0, int((utc_now - parse_iso_utc(qr_gen)).total_seconds()))
+
+    result = {
         "configured": bool(wa_url or last_hb),
         "wa_worker_url_set": bool(wa_url),
         "state": state,
         "phone": phone,
         "qr_data_url": qr_url,
+        "qr_generated_at": qr_gen,
+        "qr_expires_at": qr_exp,
+        "qr_age_seconds": qr_age_sec,
+        "qr_sequence": qr_seq,
         "last_heartbeat": last_hb,
+        "heartbeat_age_seconds": hb_age_sec,
+        "data_source": data_source,
         "last_error": last_err,
         "alert": alert,
         "groups": groups,
     }
+    return result
 
 
 @app.post("/api/whatsapp-worker/action")
@@ -6009,13 +6045,14 @@ def create_agent_task_endpoint(request: Request, payload: Dict[str, Any]) -> Dic
 def list_agent_tasks_endpoint(
     request: Request,
     status: Optional[str] = Query(default=None),
+    summary: bool = Query(default=False),
 ) -> Dict[str, Any]:
     _verify_admin_access(request)
     from app.services.agent_bridge_service import list_agent_tasks
 
     conn = get_conn()
     try:
-        items = list_agent_tasks(conn, status=status)
+        items = list_agent_tasks(conn, status=status, summary=summary)
         return {"items": items}
     finally:
         conn.close()

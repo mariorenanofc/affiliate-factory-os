@@ -391,7 +391,7 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
         open={waModalOpen}
         onClose={() => setWaModalOpen(false)}
         onNotify={onNotify}
-        onStatusUpdated={() => void loadGroups()}
+        onStatusUpdated={(st) => setWaStatus((prev) => (prev ? { ...prev, ...st } : { ...st, last_error: st.last_error || "" }))}
       />
 
       {/* Lista de Grupos */}

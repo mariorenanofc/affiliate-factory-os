@@ -266,6 +266,44 @@ def test_wa_worker_heartbeat_uses_wa_worker_secret_only():
         os.environ["MEDIA_WORKER_SECRET"] = "test-worker-secret"
 
 
+def test_task7_wa_status_qr_age_and_bridge_summary():
+    reset_db()
+    os.environ["WA_WORKER_SECRET"] = "wa-only-secret"
+    try:
+        from datetime import datetime, timezone
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        hb = client.post(
+            "/api/whatsapp-worker/heartbeat",
+            headers={"X-Worker-Token": "wa-only-secret"},
+            json={
+                "state": "qr_ready",
+                "qr_data_url": "data:image/png;base64,AAA",
+                "qr_generated_at": now_iso,
+                "qr_expires_at": now_iso,
+                "qr_sequence": 3,
+            },
+        )
+        assert hb.status_code == 200
+        st = client.get("/api/whatsapp-worker/status").json()
+        assert st["state"] == "qr_ready"
+        assert st["qr_sequence"] == 3
+        assert st["qr_age_seconds"] is not None
+        assert st["heartbeat_age_seconds"] is not None
+        assert st["data_source"] in ("live", "cache/heartbeat")
+
+        client.post(
+            "/api/agent-tasks",
+            json={"title": "Resumo leve", "description": "Texto longo " * 30, "priority": "P0"},
+        )
+        summ = client.get("/api/agent-tasks?summary=1").json()["items"]
+        assert len(summ) == 1
+        assert "description" not in summ[0]
+        assert summ[0]["title"] == "Resumo leve"
+    finally:
+        os.environ.pop("WA_WORKER_SECRET", None)
+
+
 if __name__ == "__main__":
     test_item8_agent_bridge_flow_and_auth()
     test_item1_register_published_seed_and_7d_dedupe()
@@ -274,4 +312,5 @@ if __name__ == "__main__":
     test_task3_cleanup_incomplete_products()
     test_task5_scheduler_disabled_flag()
     test_wa_worker_heartbeat_uses_wa_worker_secret_only()
+    test_task7_wa_status_qr_age_and_bridge_summary()
     print("ALL 21/12 PENDENCIAS TESTS PASSED!")

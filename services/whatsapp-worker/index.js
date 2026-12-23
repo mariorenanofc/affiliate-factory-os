@@ -25,11 +25,16 @@ const POLL_INTERVAL_MS = Math.max(15000, Number(process.env.POLL_INTERVAL_MS || 
 let sock = null;
 let connectionState = "disconnected"; // disconnected | qr_ready | connecting | connected
 let lastQrDataUrl = "";
+let qrGeneratedAt = "";
+let qrExpiresAt = "";
+let qrSequence = 0;
 let lastError = "";
 let connectedPhone = "";
 let lastHeartbeatSentAt = "";
 let reconnectAttempts = 0;
 let processingQueue = false;
+let socketStarting = false;
+let qrHeartbeatTimer = null;
 let groupsCache = [];
 
 function safeEqual(a, b) {
@@ -92,6 +97,9 @@ async function sendHeartbeatToBackend() {
         state: connectionState,
         phone: connectedPhone,
         qr_data_url: connectionState === "qr_ready" ? lastQrDataUrl : "",
+        qr_generated_at: connectionState === "qr_ready" ? qrGeneratedAt : "",
+        qr_expires_at: connectionState === "qr_ready" ? qrExpiresAt : "",
+        qr_sequence: qrSequence,
         last_error: lastError,
         groups: groupsCache.slice(0, 20),
       }),
@@ -206,53 +214,106 @@ async function processDueQueueOnce() {
   }
 }
 
+function closeCurrentSocket() {
+  if (!sock) return;
+  try {
+    sock.ev.removeAllListeners();
+  } catch {}
+  try {
+    if (sock.ws && typeof sock.ws.close === "function") {
+      sock.ws.close();
+    }
+  } catch {}
+  sock = null;
+}
+
+function stopQrHeartbeat() {
+  if (qrHeartbeatTimer) {
+    clearInterval(qrHeartbeatTimer);
+    qrHeartbeatTimer = null;
+  }
+}
+
+function startQrHeartbeat() {
+  if (qrHeartbeatTimer) return;
+  qrHeartbeatTimer = setInterval(() => {
+    if (connectionState === "qr_ready") {
+      void sendHeartbeatToBackend();
+    } else {
+      stopQrHeartbeat();
+    }
+  }, 12000);
+}
+
 async function startWhatsAppSocket() {
-  fs.mkdirSync(SESSION_DIR, { recursive: true });
-  connectionState = "connecting";
-  const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
-  const { version } = await fetchLatestBaileysVersion();
+  if (socketStarting) return;
+  socketStarting = true;
+  try {
+    closeCurrentSocket();
+    fs.mkdirSync(SESSION_DIR, { recursive: true });
+    connectionState = "connecting";
+    const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
+    const { version } = await fetchLatestBaileysVersion();
 
-  sock = makeWASocket({
-    version,
-    auth: state,
-    logger: pino({ level: "silent" }),
-    printQRInTerminal: false,
-    browser: ["Affiliate Factory OS", "Chrome", "1.4.1"],
-  });
+    const nextSock = makeWASocket({
+      version,
+      auth: state,
+      logger: pino({ level: "silent" }),
+      printQRInTerminal: false,
+      browser: ["Affiliate Factory OS", "Chrome", "1.4.1"],
+    });
+    sock = nextSock;
 
-  sock.ev.on("creds.update", saveCreds);
+    nextSock.ev.on("creds.update", saveCreds);
 
-  sock.ev.on("connection.update", async (update) => {
-    const { connection, lastDisconnect, qr } = update;
-    if (qr) {
-      connectionState = "qr_ready";
-      lastQrDataUrl = await QRCode.toDataURL(qr);
-      lastError = "";
-      void sendHeartbeatToBackend();
-    }
-    if (connection === "open") {
-      connectionState = "connected";
-      lastQrDataUrl = "";
-      lastError = "";
-      reconnectAttempts = 0;
-      connectedPhone = (sock.user?.id || "").split(":")[0] || "";
-      await refreshGroupsList();
-      void sendHeartbeatToBackend();
-    }
-    if (connection === "close") {
-      const code = lastDisconnect?.error?.output?.statusCode;
-      const loggedOut = code === DisconnectReason.loggedOut;
-      connectionState = "disconnected";
-      connectedPhone = "";
-      lastError = loggedOut ? "Sessão desconectada (faça novo pareamento QR)." : `Conexão fechada (código ${code || "?"}).`;
-      void sendHeartbeatToBackend();
-      if (!loggedOut) {
-        reconnectAttempts += 1;
-        const delayMs = Math.min(120000, 5000 * Math.pow(2, Math.min(reconnectAttempts, 4)));
-        setTimeout(() => void startWhatsAppSocket(), delayMs);
+    nextSock.ev.on("connection.update", async (update) => {
+      if (sock !== nextSock) return;
+      const { connection, lastDisconnect, qr } = update;
+      if (qr) {
+        connectionState = "qr_ready";
+        lastQrDataUrl = await QRCode.toDataURL(qr);
+        qrGeneratedAt = new Date().toISOString();
+        qrExpiresAt = new Date(Date.now() + 45000).toISOString();
+        qrSequence += 1;
+        lastError = "";
+        startQrHeartbeat();
+        void sendHeartbeatToBackend();
       }
-    }
-  });
+      if (connection === "open") {
+        connectionState = "connected";
+        lastQrDataUrl = "";
+        qrGeneratedAt = "";
+        qrExpiresAt = "";
+        lastError = "";
+        reconnectAttempts = 0;
+        stopQrHeartbeat();
+        connectedPhone = (nextSock.user?.id || "").split(":")[0] || "";
+        await refreshGroupsList();
+        void sendHeartbeatToBackend();
+      }
+      if (connection === "close") {
+        stopQrHeartbeat();
+        const code = lastDisconnect?.error?.output?.statusCode;
+        const loggedOut = code === DisconnectReason.loggedOut;
+        connectionState = "disconnected";
+        connectedPhone = "";
+        lastQrDataUrl = "";
+        qrGeneratedAt = "";
+        qrExpiresAt = "";
+        lastError = loggedOut
+          ? "Sessão desconectada (faça novo pareamento QR)."
+          : `Conexão fechada (código ${code || "?"}).`;
+        void sendHeartbeatToBackend();
+        if (!loggedOut) {
+          reconnectAttempts += 1;
+          const delayMs = Math.min(120000, 5000 * Math.pow(2, Math.min(reconnectAttempts, 4)));
+          setTimeout(() => void startWhatsAppSocket(), delayMs);
+        }
+      }
+    });
+  } finally {
+    socketStarting = false;
+  }
 }
 
 function startHttpServer() {
@@ -277,6 +338,10 @@ function startHttpServer() {
     }
 
     if (req.method === "GET" && urlPath === "/status") {
+      const qrAgeSec =
+        connectionState === "qr_ready" && qrGeneratedAt
+          ? Math.max(0, Math.round((Date.now() - Date.parse(qrGeneratedAt)) / 1000))
+          : null;
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
@@ -285,6 +350,10 @@ function startHttpServer() {
           state: connectionState,
           phone: connectedPhone,
           qr_data_url: connectionState === "qr_ready" ? lastQrDataUrl : "",
+          qr_generated_at: connectionState === "qr_ready" ? qrGeneratedAt : "",
+          qr_expires_at: connectionState === "qr_ready" ? qrExpiresAt : "",
+          qr_age_seconds: qrAgeSec,
+          qr_sequence: qrSequence,
           last_error: lastError,
           last_heartbeat_sent_at: lastHeartbeatSentAt,
           groups: groupsCache,
@@ -301,12 +370,22 @@ function startHttpServer() {
     }
 
     if (req.method === "POST" && urlPath === "/logout") {
+      stopQrHeartbeat();
       try {
-        if (sock) await sock.logout();
+        if (sock) {
+          await Promise.race([
+            sock.logout().catch(() => {}),
+            new Promise((resolve) => setTimeout(resolve, 4000)),
+          ]);
+        }
       } catch {}
+      closeCurrentSocket();
       fs.rmSync(SESSION_DIR, { recursive: true, force: true });
       connectionState = "disconnected";
       lastQrDataUrl = "";
+      qrGeneratedAt = "";
+      qrExpiresAt = "";
+      connectedPhone = "";
       void startWhatsAppSocket();
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, message: "Sessão encerrada; novo QR será gerado." }));

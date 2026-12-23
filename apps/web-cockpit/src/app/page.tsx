@@ -297,7 +297,7 @@ export default function AffiliateGuidedCockpit() {
         const [waRes, schedRes, bridgeRes] = await Promise.all([
           apiFetch<{ state?: string }>("/api/whatsapp-worker/status").catch(() => ({ state: "not_configured" })),
           apiFetch<{ counts?: { pending_total?: number; sent_today?: number }; upcoming?: unknown[] }>("/api/scheduler").catch(() => null),
-          apiFetch<{ items?: Array<{ status?: string }> }>("/api/agent-tasks").catch(() => null),
+          apiFetch<{ items?: Array<{ status?: string }> }>("/api/agent-tasks?summary=1").catch(() => null),
         ]);
         if (!active) return;
         if (schedRes) {

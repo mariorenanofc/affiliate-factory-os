@@ -90,7 +90,12 @@ def create_agent_task(
     return task
 
 
-def list_agent_tasks(conn: Any, *, status: Optional[str] = None) -> List[Dict[str, Any]]:
+def list_agent_tasks(
+    conn: Any,
+    *,
+    status: Optional[str] = None,
+    summary: bool = False,
+) -> List[Dict[str, Any]]:
     if status:
         statuses = [s.strip().lower() for s in str(status).split(",") if s.strip()]
         invalid = [s for s in statuses if s not in VALID_TASK_STATUSES]
@@ -108,6 +113,27 @@ def list_agent_tasks(conn: Any, *, status: Optional[str] = None) -> List[Dict[st
     for r in rows:
         d = row_to_dict(r)
         if not d:
+            continue
+        if summary:
+            last_msg_row = conn.execute(
+                "SELECT id, task_id, author, message, created_at FROM agent_task_messages WHERE task_id = ? ORDER BY id DESC LIMIT 1",
+                (d["id"],),
+            ).fetchone()
+            last_msg = row_to_dict(last_msg_row) if last_msg_row else None
+            if last_msg and len(str(last_msg.get("message") or "")) > 240:
+                last_msg["message"] = str(last_msg["message"])[:240] + "..."
+            tasks.append(
+                {
+                    "id": d["id"],
+                    "title": d["title"],
+                    "status": d["status"],
+                    "priority": d["priority"],
+                    "commit_sha": d.get("commit_sha", ""),
+                    "created_at": d["created_at"],
+                    "updated_at": d["updated_at"],
+                    "messages": [last_msg] if last_msg else [],
+                }
+            )
             continue
         msgs = conn.execute(
             "SELECT * FROM agent_task_messages WHERE task_id = ? ORDER BY id ASC",

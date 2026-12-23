@@ -117,7 +117,7 @@ export function HojeOverviewPanel({
           counts?: { pending_total: number; sent_today: number };
         }>("/api/scheduler"),
         apiFetch<{ items: Array<{ id: number }> }>("/api/videos/draft-queue"),
-        apiFetch<{ items: AgentTaskItem[] }>("/api/agent-tasks"),
+        apiFetch<{ items: AgentTaskItem[] }>("/api/agent-tasks?summary=1"),
       ]);
 
     const coreFailed =
@@ -623,7 +623,19 @@ export function HojeOverviewPanel({
         open={waModalOpen}
         onClose={() => setWaModalOpen(false)}
         onNotify={onNotify}
-        onStatusUpdated={() => void loadOverview()}
+        onStatusUpdated={(st) =>
+          setData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  waState: st.state || prev.waState,
+                  waPhone: st.phone || prev.waPhone,
+                  waAlert: st.alert || "",
+                  waLastHb: st.last_heartbeat || prev.waLastHb,
+                }
+              : prev
+          )
+        }
       />
     </div>
   );
