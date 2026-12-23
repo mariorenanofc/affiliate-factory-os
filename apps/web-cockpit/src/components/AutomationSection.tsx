@@ -67,6 +67,7 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
     failed_total: number;
   }>({ pending_total: 0, sent_today: 0, failed_total: 0 });
   const [brokenMediaIds, setBrokenMediaIds] = useState<Record<number, boolean>>({});
+  const [expandedQueueIds, setExpandedQueueIds] = useState<Record<number, boolean>>({});
   const [channelFilter, setChannelFilter] = useState<"ALL" | "telegram" | "whatsapp_queue">("ALL");
   const [schedChannel, setSchedChannel] = useState<"telegram" | "whatsapp_queue">("telegram");
   const [schedProductId, setSchedProductId] = useState<string>("");
@@ -669,9 +670,41 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
                             {d.status === "pending_approval" ? "Aguardando Aprovação" : d.status}
                           </span>
                         </div>
-                        <p className="text-xs text-slate-800 dark:text-slate-200 line-clamp-2">
+                        <p
+                          className={`text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words ${
+                            expandedQueueIds[d.id] ? "" : "line-clamp-3"
+                          }`}
+                        >
                           {d.payload_text}
                         </p>
+                        {(() => {
+                          const links = d.payload_text.match(/https?:\/\/[^\s]+/g) || [];
+                          const firstLink = links[0] ? links[0].replace(/[.,);!]+$/, "") : "";
+                          return (
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedQueueIds((prev) => ({ ...prev, [d.id]: !prev[d.id] }))
+                                }
+                                className="text-[11px] font-bold text-orange-500 hover:underline cursor-pointer"
+                              >
+                                {expandedQueueIds[d.id] ? "Recolher texto" : "Ver texto completo e link"}
+                              </button>
+                              {firstLink && (
+                                <a
+                                  href={firstLink}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-[11px] font-semibold text-sky-500 hover:underline truncate max-w-[260px]"
+                                  title={firstLink}
+                                >
+                                  Conferir link ↗ ({firstLink})
+                                </a>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">

@@ -210,16 +210,25 @@ def _upsert_catalog_offers(items: List[Dict[str, Any]]) -> int:
     return saved
 
 
-async def sync_catalog_from_apis() -> Dict[str, Any]:
+async def sync_catalog_from_apis(custom_queries: Optional[List[Tuple[str, int]]] = None) -> Dict[str, Any]:
     """Indexa múltiplas categorias da Shopee e Mercado Livre atualizando preços reais no catálogo."""
-    res = await build_offers_catalog(page=1, limit=60, search="", seller="", category="", sort_by="default")
+    res = await build_offers_catalog(
+        page=1,
+        limit=60,
+        search="",
+        seller="",
+        category="",
+        sort_by="default",
+        custom_queries=custom_queries,
+    )
     return {"ok": True, "indexed_now": len(res.get("data") or []), "total_catalog": res.get("total", 0)}
 
 
 async def ensure_fresh_catalog_offers(
     conn: Any,
     max_age_hours: int = 3,
-    min_discounted: int = 5,
+    min_discounted: int = 12,
+    niche_keywords: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Garante ofertas frescas com desconto em catalog_offers antes do auto_fill/disparo."""
     from datetime import datetime, timedelta, timezone
@@ -234,7 +243,7 @@ async def ensure_fresh_catalog_offers(
         (cutoff_iso,),
     ).fetchone()
     fresh_cnt = int(row["cnt"] if row else 0)
-    if fresh_cnt >= min_discounted:
+    if fresh_cnt >= min_discounted and not niche_keywords:
         return {"synced": False, "fresh_discounted_count": fresh_cnt, "error": ""}
 
     cfg = get_all_settings()
@@ -247,8 +256,25 @@ async def ensure_fresh_catalog_offers(
             "error": "Credenciais da Shopee (App ID / App Secret) não configuradas em Regras & Cofre para buscar ofertas com desconto.",
         }
 
+    # Monta buscas direcionadas ao nicho dos grupos ativos (evita itens fora de nicho)
+    niche_queries: List[Tuple[str, int]] = []
+    if niche_keywords:
+        cleaned = [k.strip() for k in niche_keywords if k and k.strip()]
+        # Agrupa de 2 em 2 ou individuais para ampliar cobertura sem perder foco
+        for kw in cleaned[:6]:
+            niche_queries.append((kw, 25))
+    if not niche_queries:
+        niche_queries = [
+            ("casa cozinha organizador", 25),
+            ("utilidades domesticas", 25),
+            ("ferramentas furadeira", 25),
+            ("eletrodomesticos cozinha", 25),
+            ("eletronicos fone", 25),
+            ("achadinhos casa", 25),
+        ]
+
     try:
-        sync_res = await sync_catalog_from_apis()
+        sync_res = await sync_catalog_from_apis(custom_queries=niche_queries)
         row2 = conn.execute(
             """
             SELECT COUNT(*) as cnt
@@ -282,6 +308,7 @@ async def build_offers_catalog(
     seller: str = "",
     category: str = "",
     sort_by: str = "default",
+    custom_queries: Optional[List[Tuple[str, int]]] = None,
 ) -> Dict[str, Any]:
     cfg = get_all_settings()
     app_id = cfg.get("shopee_app_id") or os.environ.get("SHOPEE_APP_ID", "")
@@ -293,14 +320,16 @@ async def build_offers_catalog(
     effective_query = search.strip() or cat_query_map.get(category, "")
 
     if not seller or seller == "shopee":
-        if not effective_query:
+        if custom_queries:
+            shopee_queries = custom_queries
+        elif not effective_query:
             shopee_queries = [
-                ("", 20),
-                ("casa organizador", 16),
-                ("beleza perfume", 16),
-                ("moda tenis", 16),
-                ("esporte academia", 16),
-                ("eletronicos fone", 16),
+                ("casa cozinha organizador", 20),
+                ("utilidades domesticas", 20),
+                ("ferramentas furadeira", 18),
+                ("eletrodomesticos cozinha", 18),
+                ("eletronicos fone", 18),
+                ("achadinhos casa", 18),
             ]
         else:
             shopee_queries = [(effective_query, 30)]

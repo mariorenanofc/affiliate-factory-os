@@ -808,11 +808,11 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
           </div>
 
           <div>
-            <label className="block font-bold mb-1">Palavras Obrigatórias (vírgula)</label>
+            <label className="block font-bold mb-1">Nicho / Palavras Obrigatórias (vírgula)</label>
             <input
               value={kwReq}
               onChange={(e) => setKwReq(e.target.value)}
-              placeholder="Opcional"
+              placeholder="Ex: casa, cozinha, organizador, ferramenta"
               className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2"
             />
           </div>

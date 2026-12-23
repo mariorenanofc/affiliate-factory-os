@@ -85,6 +85,7 @@ export function HojeOverviewPanel({
   const [bridgeError, setBridgeError] = useState<string>("");
   const [busy, setBusy] = useState<boolean>(false);
   const [waModalOpen, setWaModalOpen] = useState<boolean>(false);
+  const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
 
   const loadOverview = useCallback(async (isRetry = false) => {
     setLoadError("");
@@ -440,13 +441,45 @@ export function HojeOverviewPanel({
                       IMG
                     </div>
                   )}
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="text-[10px] font-bold text-slate-500">
                       {formatarDataPTBR(item.scheduled_for)}
                     </div>
-                    <div className="truncate font-semibold text-slate-800 dark:text-slate-200">
+                    <div
+                      className={`font-semibold text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words ${
+                        expandedIds[item.id] ? "" : "line-clamp-2"
+                      }`}
+                    >
                       {item.payload_text}
                     </div>
+                    {(() => {
+                      const links = item.payload_text.match(/https?:\/\/[^\s]+/g) || [];
+                      const firstLink = links[0] ? links[0].replace(/[.,);!]+$/, "") : "";
+                      return (
+                        <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
+                            }
+                            className="text-[10px] font-bold text-orange-500 hover:underline cursor-pointer"
+                          >
+                            {expandedIds[item.id] ? "Recolher" : "Ver texto completo e link"}
+                          </button>
+                          {firstLink && (
+                            <a
+                              href={firstLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[10px] font-semibold text-sky-500 hover:underline truncate max-w-[200px]"
+                              title={firstLink}
+                            >
+                              Conferir link ↗
+                            </a>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               ))

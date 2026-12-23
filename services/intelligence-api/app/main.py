@@ -2674,7 +2674,22 @@ async def auto_fill_dispatch_groups_endpoint(request: Request, payload: Optional
     profile_id = int(body.get("profile_id") or 1)
     group_id = int(body["group_id"]) if body.get("group_id") else None
     conn = get_conn()
-    sync_info = await ensure_fresh_catalog_offers(conn)
+    # Coleta palavras de nicho dos grupos ativos para direcionar a busca de ofertas frescas
+    niche_kws: List[str] = []
+    kw_rows = conn.execute(
+        "SELECT keywords_required_json FROM dispatch_groups WHERE enabled = 1"
+        + (" AND id = ?" if group_id else ""),
+        ((group_id,) if group_id else ()),
+    ).fetchall()
+    for kr in kw_rows:
+        try:
+            for k in json.loads(str(kr["keywords_required_json"] or "[]")):
+                ks = str(k).strip()
+                if ks and ks not in niche_kws:
+                    niche_kws.append(ks)
+        except Exception:
+            pass
+    sync_info = await ensure_fresh_catalog_offers(conn, niche_keywords=niche_kws or None)
     res = auto_fill_all_dispatch_groups(
         conn,
         profile_id=profile_id,
@@ -3194,17 +3209,16 @@ async def trigger_dispatch_group_now(request: Request, group_id: int) -> Dict[st
             detail=f"Proteção Anti-Ban: aguarde {antiban['wait_minutes']} min antes de novo disparo.",
         )
 
-    sync_info = await ensure_fresh_catalog_offers(conn)
+    sync_info = await ensure_fresh_catalog_offers(conn, niche_keywords=grp.get("keywords_required") or None)
     candidates, breakdown = collect_group_candidates(conn, grp)
     chosen = candidates[0] if candidates else None
     if not chosen:
         conn.close()
         summary_txt = format_breakdown_summary(breakdown, grp)
         sync_part = f" {sync_info['error']}" if sync_info.get("error") else ""
-        raise HTTPException(
-            status_code=404,
-            detail=f"Nenhuma oferta passou nos filtros deste grupo. {summary_txt}{sync_part}",
-        )
+        detail_msg = f"Nenhuma oferta passou nos filtros deste grupo. {summary_txt}{sync_part}"
+        update_settings({"automation_last_autofill_warnings": json.dumps([detail_msg], ensure_ascii=False)})
+        raise HTTPException(status_code=404, detail=detail_msg)
 
     text = render_dispatch_template(grp["template"], chosen)
     utc_now = now_utc()
@@ -3242,6 +3256,7 @@ async def trigger_dispatch_group_now(request: Request, group_id: int) -> Dict[st
     did = cur.lastrowid
     conn.commit()
     conn.close()
+    update_settings({"automation_last_autofill_warnings": "[]"})
     return {
         "ok": True,
         "dispatch_id": did,

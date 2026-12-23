@@ -392,7 +392,7 @@ def test_task9_autofill_syncs_discounted_catalog_and_explains_breakdown():
     assert d0["results"][0]["filter_breakdown"]["discount_too_low"] == 1
 
     # 2) Com sync mockado retornando oferta com desconto real (25% e 120 vendas) -> enfileira
-    async def fake_sync():
+    async def fake_sync(custom_queries=None):
         cat_mod._upsert_catalog_offers(
             [
                 {
