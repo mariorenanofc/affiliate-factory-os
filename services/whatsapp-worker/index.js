@@ -145,8 +145,13 @@ async function processDueQueueOnce() {
   try {
     const schedRes = await fetch(`${API_BASE}/api/scheduler?due_only=true`, {
       headers: apiHeaders(),
+      signal: AbortSignal.timeout(15000),
     });
-    if (!schedRes.ok) return;
+    if (!schedRes.ok) {
+      lastError = `Erro ao consultar fila (HTTP ${schedRes.status})`;
+      console.error(`[whatsapp-worker] ${lastError}`);
+      return;
+    }
     const data = await schedRes.json();
     if (data.kill_switch) {
       return; // Kill switch global ativo: para imediatamente
@@ -159,6 +164,7 @@ async function processDueQueueOnce() {
     );
     if (!dueItem) return;
 
+    console.log(`[whatsapp-worker] Item #${dueItem.id} elegivel para envio (jid=${dueItem.target_group_jid || "legacy"})`);
     const targetJidRaw = String(dueItem.target_group_jid || "").trim();
     const targetName = dueItem.target_group || "Achadinhos & Ofertas VIP";
     let groupJid = null;
@@ -166,12 +172,16 @@ async function processDueQueueOnce() {
       const freshGroups = await refreshGroupsList(false);
       const found = freshGroups.find((g) => g.jid === targetJidRaw);
       if (!found) {
+        const msg = `Grupo alvo (${targetJidRaw}) não encontrado na conta conectada ou o número saiu do grupo.`;
+        lastError = msg;
+        console.error(`[whatsapp-worker] ${msg}`);
         await fetch(`${API_BASE}/api/scheduler/${dueItem.id}/fail`, {
           method: "POST",
           headers: apiHeaders({ "Content-Type": "application/json" }),
+          signal: AbortSignal.timeout(10000),
           body: JSON.stringify({
             instance_id: INSTANCE_ID,
-            error_message: `Grupo alvo (${targetJidRaw}) não encontrado na conta conectada ou o número saiu do grupo.`,
+            error_message: msg,
           }),
         }).catch(() => {});
         return;
@@ -180,7 +190,9 @@ async function processDueQueueOnce() {
     } else {
       groupJid = await findTargetGroupJid(targetName);
       if (!groupJid) {
-        return; // Grupo legado sem JID não encontrado; não dá claim
+        lastError = `Grupo legado '${targetName}' não encontrado na conta conectada.`;
+        console.error(`[whatsapp-worker] ${lastError}`);
+        return;
       }
     }
 
@@ -188,6 +200,7 @@ async function processDueQueueOnce() {
     const claimRes = await fetch(`${API_BASE}/api/scheduler/${dueItem.id}/claim`, {
       method: "POST",
       headers: apiHeaders({ "Content-Type": "application/json" }),
+      signal: AbortSignal.timeout(15000),
       body: JSON.stringify({
         instance_id: INSTANCE_ID,
         open_group_title: targetName,
@@ -195,7 +208,23 @@ async function processDueQueueOnce() {
         allow_no_image: false,
       }),
     });
-    if (!claimRes.ok) return;
+    if (!claimRes.ok) {
+      const claimErr = await claimRes.text().catch(() => "");
+      lastError = `Claim #${dueItem.id} recusado (HTTP ${claimRes.status}): ${claimErr.slice(0, 160)}`;
+      console.error(`[whatsapp-worker] ${lastError}`);
+      if (claimRes.status === 422 || claimRes.status === 409) {
+        await fetch(`${API_BASE}/api/scheduler/${dueItem.id}/fail`, {
+          method: "POST",
+          headers: apiHeaders({ "Content-Type": "application/json" }),
+          signal: AbortSignal.timeout(10000),
+          body: JSON.stringify({
+            instance_id: INSTANCE_ID,
+            error_message: lastError,
+          }),
+        }).catch(() => {});
+      }
+      return;
+    }
 
     // 2. Baixa imagem obrigatória e envia via Baileys
     let hbTimer = null;
@@ -204,6 +233,7 @@ async function processDueQueueOnce() {
         void fetch(`${API_BASE}/api/scheduler/${dueItem.id}/heartbeat`, {
           method: "POST",
           headers: apiHeaders({ "Content-Type": "application/json" }),
+          signal: AbortSignal.timeout(10000),
           body: JSON.stringify({ instance_id: INSTANCE_ID }),
         }).catch(() => {});
       }, 45000);
@@ -219,11 +249,13 @@ async function processDueQueueOnce() {
       if (!sentMsg || !sentMsg.key || !sentMsg.key.id) {
         throw new Error("WhatsApp não retornou ID de confirmação da mensagem.");
       }
+      console.log(`[whatsapp-worker] Item #${dueItem.id} enviado para ${groupJid} (msg_id=${sentMsg.key.id})`);
 
       // 3. Confirma envio com dono do claim e ID real da mensagem no WhatsApp
       const markRes = await fetch(`${API_BASE}/api/scheduler/${dueItem.id}/mark-sent`, {
         method: "POST",
         headers: apiHeaders({ "Content-Type": "application/json" }),
+        signal: AbortSignal.timeout(15000),
         body: JSON.stringify({
           instance_id: INSTANCE_ID,
           confirmed_dom: true,
@@ -235,13 +267,17 @@ async function processDueQueueOnce() {
         const errTxt = await markRes.text().catch(() => "");
         throw new Error(`Falha ao confirmar mark-sent (HTTP ${markRes.status}): ${errTxt.slice(0, 120)}`);
       }
+      lastError = "";
     } catch (sendErr) {
+      lastError = `Worker Baileys: ${sendErr.message}`;
+      console.error(`[whatsapp-worker] Falha no item #${dueItem.id}: ${sendErr.message}`);
       await fetch(`${API_BASE}/api/scheduler/${dueItem.id}/fail`, {
         method: "POST",
         headers: apiHeaders({ "Content-Type": "application/json" }),
+        signal: AbortSignal.timeout(10000),
         body: JSON.stringify({
           instance_id: INSTANCE_ID,
-          error_message: `Worker Baileys: ${sendErr.message}`,
+          error_message: lastError,
         }),
       }).catch(() => {});
     } finally {
@@ -249,6 +285,7 @@ async function processDueQueueOnce() {
     }
   } catch (err) {
     lastError = `Erro no loop de fila: ${err.message}`;
+    console.error(`[whatsapp-worker] ${lastError}`);
   } finally {
     processingQueue = false;
   }
