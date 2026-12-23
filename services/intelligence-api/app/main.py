@@ -2274,7 +2274,10 @@ async def send_scheduled_dispatch_now(request: Request, dispatch_id: int) -> Dic
     _verify_admin_access(request)
     from app.services.automation_engine import execute_dispatch_item
 
-    return await execute_dispatch_item(dispatch_id)
+    res = await execute_dispatch_item(dispatch_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=409, detail=str(res.get("error") or "Não foi possível disparar agora."))
+    return res
 
 
 def _normalize_group_match(name: str) -> str:
@@ -2443,7 +2446,9 @@ def mark_scheduled_dispatch_sent(
 
     body = payload or {}
     instance_id = sanitizar_texto_livre(str(body.get("instance_id") or "chrome-ext"), 80) or "chrome-ext"
-    confirmed_dom = bool(body.get("confirmed_dom", True))
+    confirmed_dom = bool(body.get("confirmed_dom", False))
+    wa_message_id = sanitizar_texto_livre(str(body.get("wa_message_id") or ""), 120)
+    delivered_jid = sanitizar_texto_livre(str(body.get("target_group_jid") or ""), 120)
 
     conn = get_conn()
     row = conn.execute("SELECT * FROM scheduled_dispatches WHERE id = ?", (dispatch_id,)).fetchone()
@@ -2452,6 +2457,19 @@ def mark_scheduled_dispatch_sent(
         raise HTTPException(status_code=404, detail="Item agendado não encontrado.")
 
     item = row_to_dict(row)
+    if str(item.get("channel") or "") == "whatsapp_queue" and not confirmed_dom and not wa_message_id:
+        conn.close()
+        raise HTTPException(
+            status_code=400,
+            detail="Confirmação real de entrega ausente (wa_message_id ou confirmed_dom obrigatório).",
+        )
+    if instance_id.startswith("wa-worker") and not wa_message_id:
+        conn.close()
+        raise HTTPException(
+            status_code=400,
+            detail="Worker Baileys precisa informar wa_message_id real retornado pelo WhatsApp.",
+        )
+
     current_lock = str(item.get("locked_by") or "").strip()
     if current_lock and current_lock != instance_id:
         conn.close()
@@ -2460,12 +2478,17 @@ def mark_scheduled_dispatch_sent(
             detail=f"Lock pertence a outra instância ('{current_lock}').",
         )
     now_iso = format_utc_iso(now_utc())
+    reason_txt = (
+        f"Entrega confirmada via Baileys (msg_id={wa_message_id}, jid={delivered_jid or item.get('target_group_jid') or '?'})"
+        if wa_message_id
+        else "Entrega confirmada no DOM do WhatsApp Web"
+    )
     new_audit = _append_audit_entry(
         item.get("audit_log_json"),
         str(item.get("status") or "sending"),
         "sent",
         origin=instance_id,
-        reason="Entrega confirmada no DOM do WhatsApp Web" if confirmed_dom else "Marcado como enviado manualmente",
+        reason=reason_txt,
     )
     conn.execute(
         """

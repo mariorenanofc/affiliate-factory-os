@@ -127,14 +127,12 @@ async def execute_dispatch_item(dispatch_id: int) -> Dict[str, Any]:
         conn.close()
         return {"ok": ok, "error": err}
 
-    # WhatsApp queue: marca como pronto/enviado na fila segura
-    conn.execute(
-        "UPDATE scheduled_dispatches SET status = 'sent', sent_at = ?, error_message = '' WHERE id = ?",
-        (now, dispatch_id),
-    )
-    conn.commit()
+    # WhatsApp queue: NUNCA marcar como enviado no backend sem entrega real do Worker/Extensão
     conn.close()
-    return {"ok": True}
+    return {
+        "ok": False,
+        "error": "Itens da fila WhatsApp só podem ser marcados como enviados pelo Worker Baileys (com ID da mensagem) ou pela Extensão Chrome após confirmação no grupo.",
+    }
 
 
 async def run_autopilot_routine(routine_id: int) -> Dict[str, Any]:
@@ -323,7 +321,7 @@ async def run_scheduler_tick() -> None:
     conn = get_conn()
     due_rows = (
         conn.execute(
-            "SELECT id FROM scheduled_dispatches WHERE status = 'pending' AND scheduled_for <= ? LIMIT 10",
+            "SELECT id FROM scheduled_dispatches WHERE channel != 'whatsapp_queue' AND status = 'pending' AND scheduled_for <= ? LIMIT 10",
             (now_iso,),
         ).fetchall()
         if in_business_window

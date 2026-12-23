@@ -504,8 +504,13 @@ export function HojeOverviewPanel({
                     </div>
                   )}
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-[10px] font-bold text-slate-500">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold text-slate-500">
                       <span>{formatarDataPTBR(item.sent_at || item.created_at)}</span>
+                      {item.target_group && (
+                        <span className="font-normal truncate max-w-[160px]">
+                          → {item.target_group}
+                        </span>
+                      )}
                       {item.origin === "manual_direct" && (
                         <span className="px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 text-[9px]">
                           Publicado manualmente

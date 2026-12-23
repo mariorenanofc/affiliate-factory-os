@@ -220,12 +220,21 @@ async function processDueQueueOnce() {
         throw new Error("WhatsApp não retornou ID de confirmação da mensagem.");
       }
 
-      // 3. Confirma envio com dono do claim
-      await fetch(`${API_BASE}/api/scheduler/${dueItem.id}/mark-sent`, {
+      // 3. Confirma envio com dono do claim e ID real da mensagem no WhatsApp
+      const markRes = await fetch(`${API_BASE}/api/scheduler/${dueItem.id}/mark-sent`, {
         method: "POST",
         headers: apiHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ instance_id: INSTANCE_ID, confirmed_dom: true }),
+        body: JSON.stringify({
+          instance_id: INSTANCE_ID,
+          confirmed_dom: true,
+          wa_message_id: sentMsg.key.id,
+          target_group_jid: groupJid,
+        }),
       });
+      if (!markRes.ok) {
+        const errTxt = await markRes.text().catch(() => "");
+        throw new Error(`Falha ao confirmar mark-sent (HTTP ${markRes.status}): ${errTxt.slice(0, 120)}`);
+      }
     } catch (sendErr) {
       await fetch(`${API_BASE}/api/scheduler/${dueItem.id}/fail`, {
         method: "POST",

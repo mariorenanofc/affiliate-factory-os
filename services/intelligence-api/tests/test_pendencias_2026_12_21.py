@@ -431,6 +431,58 @@ def test_task9_autofill_syncs_discounted_catalog_and_explains_breakdown():
         os.environ.pop("SHOPEE_APP_SECRET", None)
 
 
+def test_task9_whatsapp_queue_never_auto_marked_sent_without_delivery_ack():
+    reset_db()
+    from app.services.automation_engine import execute_dispatch_item, run_scheduler_tick
+
+    conn = db_mod.get_conn()
+    conn.execute("DELETE FROM scheduled_dispatches")
+    conn.execute(
+        """
+        INSERT INTO scheduled_dispatches (
+            profile_id, channel, target_group, target_group_jid, payload_text, media_url,
+            scheduled_for, status, created_at
+        ) VALUES (
+            1, 'whatsapp_queue', 'Achadinhos VIP #001', '120363434760779090@g.us',
+            'Oferta teste 👉 https://s.shopee.com.br/teste', 'https://img.com/x.jpg',
+            '2020-01-01T10:00:00+00:00', 'pending', '2020-01-01T09:00:00+00:00'
+        )
+        """
+    )
+    did = conn.execute("SELECT id FROM scheduled_dispatches ORDER BY id DESC LIMIT 1").fetchone()["id"]
+    conn.commit()
+    conn.close()
+
+    # 1) execute_dispatch_item e send-now não podem marcar whatsapp_queue como sent
+    ex = asyncio.run(execute_dispatch_item(did))
+    assert ex["ok"] is False
+    sn = client.post(f"/api/scheduler/{did}/send-now")
+    assert sn.status_code == 409
+
+    # 2) run_scheduler_tick não pode marcar whatsapp_queue como sent
+    asyncio.run(run_scheduler_tick())
+    conn = db_mod.get_conn()
+    st_after = conn.execute("SELECT status FROM scheduled_dispatches WHERE id = ?", (did,)).fetchone()["status"]
+    conn.close()
+    assert st_after == "pending"
+
+    # 3) mark-sent de wa-worker exige wa_message_id real
+    bad_ms = client.post(f"/api/scheduler/{did}/mark-sent", json={"instance_id": "wa-worker-1", "confirmed_dom": True})
+    assert bad_ms.status_code == 400
+    ok_ms = client.post(
+        f"/api/scheduler/{did}/mark-sent",
+        json={
+            "instance_id": "wa-worker-1",
+            "confirmed_dom": True,
+            "wa_message_id": "BAE5123456789",
+            "target_group_jid": "120363434760779090@g.us",
+        },
+    )
+    assert ok_ms.status_code == 200
+    assert ok_ms.json()["status"] == "sent"
+    assert "BAE5123456789" in json.dumps(ok_ms.json()["item"].get("audit_log") or ok_ms.json()["item"].get("audit_log_json"))
+
+
 if __name__ == "__main__":
     test_item8_agent_bridge_flow_and_auth()
     test_item1_register_published_seed_and_7d_dedupe()
@@ -442,4 +494,5 @@ if __name__ == "__main__":
     test_task7_wa_status_qr_age_and_bridge_summary()
     test_task8_dispatch_group_jid_required_and_worker_groups()
     test_task9_autofill_syncs_discounted_catalog_and_explains_breakdown()
+    test_task9_whatsapp_queue_never_auto_marked_sent_without_delivery_ack()
     print("ALL 21/12 PENDENCIAS TESTS PASSED!")

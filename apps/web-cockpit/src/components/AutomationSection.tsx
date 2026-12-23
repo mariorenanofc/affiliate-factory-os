@@ -666,6 +666,11 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
                           <Clock className="w-3 h-3 text-commerce-orange" />
                           <span>{formatarDataPTBR(d.scheduled_for)}</span>
                           <span className="uppercase">{d.channel}</span>
+                          {d.target_group && (
+                            <span className="text-slate-600 dark:text-slate-300 truncate max-w-[200px]">
+                              → {d.target_group}
+                            </span>
+                          )}
                           <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[9px] uppercase">
                             {d.status === "pending_approval" ? "Aguardando Aprovação" : d.status}
                           </span>
@@ -897,6 +902,11 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
                         <span className="text-slate-500">
                           {formatarDataPTBR(d.sent_at || d.created_at)}
                         </span>
+                        {d.target_group && (
+                          <span className="text-slate-500 font-normal truncate max-w-[220px]">
+                            → {d.target_group}
+                          </span>
+                        )}
                       </div>
                       <p className="text-slate-700 dark:text-slate-300 truncate mt-0.5">
                         {d.payload_text}
