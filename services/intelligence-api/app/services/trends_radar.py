@@ -305,7 +305,10 @@ async def fetch_shopee_affiliate_offers(
 
     endpoint = "https://open-api.affiliate.shopee.com.br/graphql"
     kw_arg = f'keyword: "{keyword}", ' if keyword else ""
-    query = f"""
+
+    def _build_signed_request(include_discount: bool) -> Tuple[str, Dict[str, str]]:
+        discount_field = "priceDiscountRate\n          " if include_discount else ""
+        query = f"""
     query {{
       productOfferV2({kw_arg}limit: {limit}) {{
         nodes {{
@@ -313,7 +316,7 @@ async def fetch_shopee_affiliate_offers(
           productName
           priceMin
           priceMax
-          commissionRate
+          {discount_field}commissionRate
           sales
           imageUrl
           productLink
@@ -322,22 +325,29 @@ async def fetch_shopee_affiliate_offers(
       }}
     }}
     """
-    payload_str = json.dumps({"query": query}, separators=(",", ":"))
-    timestamp = int(time.time())
-    raw_sig = f"{app_id}{timestamp}{payload_str}{app_secret}"
-    signature = hashlib.sha256(raw_sig.encode("utf-8")).hexdigest()
-
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"SHA256 Credential={app_id}, Timestamp={timestamp}, Signature={signature}",
-    }
+        payload_str = json.dumps({"query": query}, separators=(",", ":"))
+        timestamp = int(time.time())
+        raw_sig = f"{app_id}{timestamp}{payload_str}{app_secret}"
+        signature = hashlib.sha256(raw_sig.encode("utf-8")).hexdigest()
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"SHA256 Credential={app_id}, Timestamp={timestamp}, Signature={signature}",
+        }
+        return payload_str, headers
 
     offers: List[Dict[str, Any]] = []
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
+            payload_str, headers = _build_signed_request(include_discount=True)
             resp = await client.post(endpoint, content=payload_str.encode("utf-8"), headers=headers)
+            data = resp.json() if resp.status_code == 200 else {}
+            if resp.status_code == 200 and data.get("errors"):
+                # Fallback se algum campo opcional for rejeitado pelo schema GraphQL
+                payload_str, headers = _build_signed_request(include_discount=False)
+                resp = await client.post(endpoint, content=payload_str.encode("utf-8"), headers=headers)
+                data = resp.json() if resp.status_code == 200 else {}
+
             if resp.status_code == 200:
-                data = resp.json()
                 nodes = (
                     (data.get("data") or {})
                     .get("productOfferV2", {})
@@ -345,6 +355,16 @@ async def fetch_shopee_affiliate_offers(
                 )
                 for n in nodes:
                     price = float(n.get("priceMin") or n.get("priceMax") or 0.0)
+                    raw_disc = n.get("priceDiscountRate")
+                    try:
+                        disc_pct = int(round(float(raw_disc))) if raw_disc is not None else 0
+                    except Exception:
+                        disc_pct = 0
+                    if 0 < disc_pct < 95 and price > 0:
+                        price_from: Optional[float] = round(price / (1.0 - (disc_pct / 100.0)), 2)
+                    else:
+                        disc_pct = 0
+                        price_from = None
                     rate_raw = float(n.get("commissionRate") or 0.14)
                     comm_pct = rate_raw * 100.0 if rate_raw <= 1.0 else rate_raw
                     sales = int(n.get("sales") or 50)
@@ -361,6 +381,8 @@ async def fetch_shopee_affiliate_offers(
                             "title": n.get("productName", ""),
                             "platform": "shopee",
                             "price": price,
+                            "price_from": price_from,
+                            "discount_pct": disc_pct,
                             "commission_rate": round(comm_pct, 1),
                             "estimated_commission": round(price * (comm_pct / 100.0), 2),
                             "sales_count": sales,

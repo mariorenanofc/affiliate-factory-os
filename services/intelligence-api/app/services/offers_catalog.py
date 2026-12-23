@@ -149,18 +149,21 @@ def _upsert_catalog_offers(items: List[Dict[str, Any]]) -> int:
         # Extrai priceFrom numérico se existir
         pf_raw = it.get("priceFrom")
         pf_num = None
-        if isinstance(pf_raw, str) and pf_raw.startswith("R$"):
+        if isinstance(pf_raw, (int, float)) and float(pf_raw) > price_val:
+            pf_num = float(pf_raw)
+        elif isinstance(pf_raw, str) and pf_raw.startswith("R$"):
             try:
                 pf_num = float(pf_raw.replace("R$", "").replace(".", "").replace(",", ".").strip())
             except Exception:
                 pf_num = None
+        sales_val = int(it.get("salesCount") or it.get("sales_count") or 0)
         existing = conn.execute("SELECT id FROM catalog_offers WHERE external_id = ?", (ext_id,)).fetchone()
         if existing:
             conn.execute(
                 """
                 UPDATE catalog_offers
                 SET title = ?, image_url = ?, price = ?, price_from = ?, discount_pct = ?,
-                    product_url = ?, is_trending = ?, commission_rate = ?, updated_at = ?
+                    product_url = ?, is_trending = ?, commission_rate = ?, sales_count = ?, updated_at = ?
                 WHERE external_id = ?
                 """,
                 (
@@ -172,6 +175,7 @@ def _upsert_catalog_offers(items: List[Dict[str, Any]]) -> int:
                     str(it.get("link") or ""),
                     1 if it.get("isTrending") else 0,
                     float(it.get("commissionRate") or 12.0),
+                    sales_val,
                     now,
                     ext_id,
                 ),
@@ -181,8 +185,8 @@ def _upsert_catalog_offers(items: List[Dict[str, Any]]) -> int:
                 """
                 INSERT INTO catalog_offers (
                     external_id, seller, category, title, image_url, price, price_from,
-                    discount_pct, product_url, is_trending, commission_rate, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    discount_pct, product_url, is_trending, commission_rate, sales_count, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     ext_id,
@@ -196,6 +200,7 @@ def _upsert_catalog_offers(items: List[Dict[str, Any]]) -> int:
                     str(it.get("link") or ""),
                     1 if it.get("isTrending") else 0,
                     float(it.get("commissionRate") or 12.0),
+                    sales_val,
                     now,
                 ),
             )
@@ -209,6 +214,65 @@ async def sync_catalog_from_apis() -> Dict[str, Any]:
     """Indexa múltiplas categorias da Shopee e Mercado Livre atualizando preços reais no catálogo."""
     res = await build_offers_catalog(page=1, limit=60, search="", seller="", category="", sort_by="default")
     return {"ok": True, "indexed_now": len(res.get("data") or []), "total_catalog": res.get("total", 0)}
+
+
+async def ensure_fresh_catalog_offers(
+    conn: Any,
+    max_age_hours: int = 3,
+    min_discounted: int = 5,
+) -> Dict[str, Any]:
+    """Garante ofertas frescas com desconto em catalog_offers antes do auto_fill/disparo."""
+    from datetime import datetime, timedelta, timezone
+
+    cutoff_iso = (datetime.now(timezone.utc) - timedelta(hours=max(1, max_age_hours))).replace(microsecond=0).isoformat()
+    row = conn.execute(
+        """
+        SELECT COUNT(*) as cnt
+        FROM catalog_offers
+        WHERE product_url != '' AND image_url != '' AND discount_pct > 0 AND updated_at >= ?
+        """,
+        (cutoff_iso,),
+    ).fetchone()
+    fresh_cnt = int(row["cnt"] if row else 0)
+    if fresh_cnt >= min_discounted:
+        return {"synced": False, "fresh_discounted_count": fresh_cnt, "error": ""}
+
+    cfg = get_all_settings()
+    app_id = cfg.get("shopee_app_id") or os.environ.get("SHOPEE_APP_ID", "")
+    app_secret = cfg.get("shopee_app_secret") or os.environ.get("SHOPEE_APP_SECRET", "")
+    if not app_id or not app_secret:
+        return {
+            "synced": False,
+            "fresh_discounted_count": fresh_cnt,
+            "error": "Credenciais da Shopee (App ID / App Secret) não configuradas em Regras & Cofre para buscar ofertas com desconto.",
+        }
+
+    try:
+        sync_res = await sync_catalog_from_apis()
+        row2 = conn.execute(
+            """
+            SELECT COUNT(*) as cnt
+            FROM catalog_offers
+            WHERE product_url != '' AND image_url != '' AND discount_pct > 0 AND updated_at >= ?
+            """,
+            (cutoff_iso,),
+        ).fetchone()
+        fresh_after = int(row2["cnt"] if row2 else 0)
+        err = ""
+        if fresh_after == 0 and int(sync_res.get("indexed_now") or 0) == 0:
+            err = "Sincronização com a API da Shopee retornou 0 ofertas (verifique App ID/Secret em Regras & Cofre)."
+        return {
+            "synced": True,
+            "indexed_now": int(sync_res.get("indexed_now") or 0),
+            "fresh_discounted_count": fresh_after,
+            "error": err,
+        }
+    except Exception as exc:
+        return {
+            "synced": True,
+            "fresh_discounted_count": fresh_cnt,
+            "error": f"Falha ao sincronizar ofertas da Shopee: {str(exc)[:140]}",
+        }
 
 
 async def build_offers_catalog(
@@ -280,6 +344,8 @@ async def build_offers_catalog(
             continue
         seen_keys.add(dedup_k)
         cat_slug = _infer_category_slug(title_s, category or "home")
+        pf_val = s.get("price_from")
+        disc_val = int(s.get("discount_pct") or 0)
         items.append(
             {
                 "id": f"sp_{idx}_{abs(hash(s.get('original_url') or title_s)) % 100000}",
@@ -287,13 +353,14 @@ async def build_offers_catalog(
                 "image": str(s.get("image_url") or ""),
                 "price": _fmt_brl(price),
                 "priceValue": price,
-                "priceFrom": None,
-                "discountPct": 0,
+                "priceFrom": _fmt_brl(float(pf_val)) if pf_val and float(pf_val) > price else None,
+                "discountPct": disc_val if disc_val > 0 else 0,
                 "category": cat_slug,
                 "seller": "shopee",
                 "link": str(s.get("affiliate_url") or s.get("original_url") or ""),
                 "isTrending": idx < 8 or float(s.get("sales_count") or 0) >= 100,
                 "commissionRate": float(s.get("commission_rate") or 12.0),
+                "salesCount": int(s.get("sales_count") or 0),
             }
         )
 

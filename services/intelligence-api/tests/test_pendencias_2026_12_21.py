@@ -348,6 +348,89 @@ def test_task8_dispatch_group_jid_required_and_worker_groups():
     assert upd.json()["item"]["target_group"] == "Achadinhos VIP Migrado"
 
 
+def test_task9_autofill_syncs_discounted_catalog_and_explains_breakdown():
+    reset_db()
+    import app.services.offers_catalog as cat_mod
+
+    conn = db_mod.get_conn()
+    conn.execute("DELETE FROM catalog_offers")
+    conn.execute("DELETE FROM products")
+    conn.execute("DELETE FROM dispatch_groups")
+    conn.execute(
+        """
+        INSERT INTO products (niche_profile_id, title, platform, category, original_url, affiliate_url, price, commission_rate, sales_count, image_url, created_at)
+        VALUES (1, 'Produto Importado Sem Desconto', 'shopee', 'Geral', 'https://s.shopee.com.br/nodisc', 'https://s.shopee.com.br/nodisc', 45.0, 12, 80, 'https://img.com/a.jpg', '2026-12-23T10:00:00+00:00')
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    grp = client.post(
+        "/api/dispatch-groups",
+        json={
+            "preset_key": "vip_safe",
+            "target_group": "Achadinhos & Ofertas VIP#001",
+            "target_group_jid": "120363000000000001@g.us",
+            "min_discount_pct": 15,
+            "price_min": 15,
+            "price_max": 120,
+            "min_sales": 50,
+            "daily_limit": 2,
+            "approval_mode": "manual",
+        },
+    ).json()["item"]
+
+    # 1) Sem credenciais Shopee -> erro claro no warning (nunca 0 silencioso) + breakdown
+    os.environ.pop("SHOPEE_APP_ID", None)
+    os.environ.pop("SHOPEE_APP_SECRET", None)
+    af_no_cred = client.post("/api/dispatch-groups/auto-fill", json={"group_id": grp["id"]})
+    assert af_no_cred.status_code == 200, af_no_cred.text
+    d0 = af_no_cred.json()
+    assert d0["total_enqueued"] == 0
+    assert d0["warnings"] and "Análise de 1 candidatas" in d0["warnings"][0]
+    assert "Credenciais da Shopee" in d0["warnings"][0]
+    assert d0["results"][0]["filter_breakdown"]["discount_too_low"] == 1
+
+    # 2) Com sync mockado retornando oferta com desconto real (25% e 120 vendas) -> enfileira
+    async def fake_sync():
+        cat_mod._upsert_catalog_offers(
+            [
+                {
+                    "id": "sp_mock_1",
+                    "title": "Fone Bluetooth Real 25% OFF",
+                    "image": "https://img.com/fone.jpg",
+                    "price": "R$ 59,90",
+                    "priceValue": 59.90,
+                    "priceFrom": 79.87,
+                    "discountPct": 25,
+                    "category": "tech",
+                    "seller": "shopee",
+                    "link": "https://s.shopee.com.br/mockfone",
+                    "isTrending": True,
+                    "commissionRate": 14.0,
+                    "salesCount": 120,
+                }
+            ]
+        )
+        return {"ok": True, "indexed_now": 1, "total_catalog": 1}
+
+    orig_sync = cat_mod.sync_catalog_from_apis
+    cat_mod.sync_catalog_from_apis = fake_sync
+    os.environ["SHOPEE_APP_ID"] = "test-id"
+    os.environ["SHOPEE_APP_SECRET"] = "test-sec"
+    try:
+        af_ok = client.post("/api/dispatch-groups/auto-fill", json={"group_id": grp["id"]})
+        assert af_ok.status_code == 200, af_ok.text
+        d1 = af_ok.json()
+        assert d1["total_enqueued"] == 1
+        assert d1["results"][0]["filter_breakdown"]["passed"] == 1
+        assert d1["results"][0]["filter_breakdown"]["discount_too_low"] == 1
+    finally:
+        cat_mod.sync_catalog_from_apis = orig_sync
+        os.environ.pop("SHOPEE_APP_ID", None)
+        os.environ.pop("SHOPEE_APP_SECRET", None)
+
+
 if __name__ == "__main__":
     test_item8_agent_bridge_flow_and_auth()
     test_item1_register_published_seed_and_7d_dedupe()
@@ -358,4 +441,5 @@ if __name__ == "__main__":
     test_wa_worker_heartbeat_uses_wa_worker_secret_only()
     test_task7_wa_status_qr_age_and_bridge_summary()
     test_task8_dispatch_group_jid_required_and_worker_groups()
+    test_task9_autofill_syncs_discounted_catalog_and_explains_breakdown()
     print("ALL 21/12 PENDENCIAS TESTS PASSED!")

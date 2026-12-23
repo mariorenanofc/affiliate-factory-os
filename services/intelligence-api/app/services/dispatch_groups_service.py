@@ -369,41 +369,73 @@ def _interleave_by_store(candidates: List[Dict[str, Any]]) -> List[Dict[str, Any
     return mixed
 
 
-def auto_fill_dispatch_group(
-    conn: Any,
-    group: Dict[str, Any],
-    *,
-    jitter_fn: Optional[Any] = None,
-) -> Dict[str, Any]:
-    """Monta a grade do dia (ou próximo horário livre) para um grupo de disparo ativo."""
-    gid = int(group["id"])
-    if not group.get("enabled", True):
-        return {"group_id": gid, "enqueued": 0, "skipped_reason": "Grupo pausado", "warning": ""}
+def _classify_rejection(reason: str, breakdown: Dict[str, int]) -> None:
+    low = reason.lower()
+    if "loja" in low:
+        breakdown["store_mismatch"] += 1
+    elif "preço" in low:
+        breakdown["price_out_of_range"] += 1
+    elif "desconto" in low:
+        breakdown["discount_too_low"] += 1
+    elif "vendas" in low:
+        breakdown["sales_too_low"] += 1
+    elif "bloqueada" in low:
+        breakdown["blocked_keyword"] += 1
+    elif "obrigatória" in low:
+        breakdown["missing_required_keyword"] += 1
 
-    stats = get_group_daily_stats(conn, group)
-    slots_needed = max(0, stats["remaining_today"] - stats["pending_count"])
-    if slots_needed <= 0:
-        return {"group_id": gid, "enqueued": 0, "skipped_reason": "Grade do dia já completa", "warning": ""}
 
+def format_breakdown_summary(breakdown: Dict[str, int], group: Dict[str, Any]) -> str:
+    total = int(breakdown.get("total_candidates") or 0)
+    if total == 0:
+        return "0 candidatas encontradas no catálogo e nos produtos importados."
+    parts: List[str] = []
+    if breakdown.get("discount_too_low"):
+        parts.append(f"{breakdown['discount_too_low']} abaixo do desconto mín. ({int(group.get('min_discount_pct') or 0)}%)")
+    if breakdown.get("price_out_of_range"):
+        parts.append(f"{breakdown['price_out_of_range']} fora do preço (R$ {group.get('price_min', 0)}–{group.get('price_max', 0)})")
+    if breakdown.get("sales_too_low"):
+        parts.append(f"{breakdown['sales_too_low']} abaixo de {int(group.get('min_sales') or 0)} vendas")
+    if breakdown.get("dedupe"):
+        parts.append(f"{breakdown['dedupe']} já enviadas/na fila (dedupe)")
+    if breakdown.get("missing_media_or_link"):
+        parts.append(f"{breakdown['missing_media_or_link']} sem foto ou link")
+    if breakdown.get("blocked_keyword"):
+        parts.append(f"{breakdown['blocked_keyword']} com palavra bloqueada")
+    if breakdown.get("missing_required_keyword"):
+        parts.append(f"{breakdown['missing_required_keyword']} sem palavra obrigatória")
+    if breakdown.get("store_mismatch"):
+        parts.append(f"{breakdown['store_mismatch']} de outra loja")
+    detail = ", ".join(parts) if parts else "nenhuma reprovação específica"
+    return (
+        f"Análise de {total} candidatas ({breakdown.get('catalog_offers_count', 0)} catálogo + "
+        f"{breakdown.get('products_count', 0)} produtos): {detail}."
+    )
+
+
+def collect_group_candidates(conn: Any, group: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
+    """Coleta candidatas elegíveis (products + catalog_offers) e contabiliza motivos de descarte."""
     seen_pids, seen_urls = _collect_group_dedupe(conn, group["target_group"], int(group.get("dedupe_days") or 7))
 
-    # Busca candidatos em products (prioridade com affiliate_url + image_url) e catalog_offers
     raw_candidates: List[Dict[str, Any]] = []
+    prod_cnt = 0
+    cat_cnt = 0
+
     for r in conn.execute(
-        "SELECT *, platform as store_key FROM products WHERE affiliate_url != '' AND image_url != '' ORDER BY id DESC LIMIT 120"
+        "SELECT *, platform as store_key FROM products ORDER BY id DESC LIMIT 120"
     ).fetchall():
         d = row_to_dict(r)
         if d:
             d["_pid"] = int(d["id"])
             raw_candidates.append(d)
+            prod_cnt += 1
 
     for r in conn.execute(
         """
         SELECT id, seller as store_key, title, price, price_from as original_price, discount_pct,
-               commission_rate, 0 as sales_count, product_url as affiliate_url, image_url
+               commission_rate, sales_count, product_url as affiliate_url, image_url
         FROM catalog_offers
-        WHERE product_url != '' AND image_url != ''
-        ORDER BY discount_pct DESC, id DESC LIMIT 160
+        ORDER BY discount_pct DESC, updated_at DESC, id DESC LIMIT 200
         """
     ).fetchall():
         d = row_to_dict(r)
@@ -411,30 +443,74 @@ def auto_fill_dispatch_group(
             d["_pid"] = None
             d["platform"] = d.get("store_key") or "shopee"
             raw_candidates.append(d)
+            cat_cnt += 1
+
+    breakdown: Dict[str, int] = {
+        "total_candidates": len(raw_candidates),
+        "products_count": prod_cnt,
+        "catalog_offers_count": cat_cnt,
+        "missing_media_or_link": 0,
+        "dedupe": 0,
+        "store_mismatch": 0,
+        "price_out_of_range": 0,
+        "discount_too_low": 0,
+        "sales_too_low": 0,
+        "blocked_keyword": 0,
+        "missing_required_keyword": 0,
+        "passed": 0,
+    }
 
     eligible: List[Dict[str, Any]] = []
     seen_batch_urls: Set[str] = set()
     for c in raw_candidates:
         link = str(c.get("affiliate_url") or "").strip()
-        if not link:
+        img = str(c.get("image_url") or "").strip()
+        if not link or not img:
+            breakdown["missing_media_or_link"] += 1
             continue
         low_link = link.lower()
         if (c.get("_pid") and c["_pid"] in seen_pids) or low_link in seen_urls or low_link in seen_batch_urls:
+            breakdown["dedupe"] += 1
             continue
-        ok, _ = offer_matches_group(c, group)
+        ok, reason = offer_matches_group(c, group)
         if not ok:
+            _classify_rejection(reason, breakdown)
             continue
         seen_batch_urls.add(low_link)
         eligible.append(c)
+        breakdown["passed"] += 1
 
-    ordered = _interleave_by_store(eligible)
+    return _interleave_by_store(eligible), breakdown
+
+
+def auto_fill_dispatch_group(
+    conn: Any,
+    group: Dict[str, Any],
+    *,
+    jitter_fn: Optional[Any] = None,
+    sync_error: str = "",
+) -> Dict[str, Any]:
+    """Monta a grade do dia (ou próximo horário livre) para um grupo de disparo ativo."""
+    gid = int(group["id"])
+    if not group.get("enabled", True):
+        return {"group_id": gid, "enqueued": 0, "skipped_reason": "Grupo pausado", "warning": "", "filter_breakdown": {}}
+
+    stats = get_group_daily_stats(conn, group)
+    slots_needed = max(0, stats["remaining_today"] - stats["pending_count"])
+    if slots_needed <= 0:
+        return {"group_id": gid, "enqueued": 0, "skipped_reason": "Grade do dia já completa", "warning": "", "filter_breakdown": {}}
+
+    ordered, breakdown = collect_group_candidates(conn, group)
     chosen_list = ordered[:slots_needed]
 
     warning = ""
     if len(chosen_list) < slots_needed:
+        summary_txt = format_breakdown_summary(breakdown, group)
+        sync_part = f" Motivo do catálogo: {sync_error}" if sync_error else ""
         warning = (
             f"Grupo '{group['name']}': apenas {len(chosen_list)} oferta(s) passaram nos filtros "
-            f"(faltavam {slots_needed} para completar a meta diária de {group['daily_limit']})."
+            f"(faltavam {slots_needed} para completar a meta diária de {group['daily_limit']}). "
+            f"{summary_txt}{sync_part}"
         )
 
     utc_now = now_utc()
@@ -528,7 +604,7 @@ def auto_fill_dispatch_group(
 
     if enqueued:
         conn.commit()
-    return {"group_id": gid, "enqueued": enqueued, "warning": warning}
+    return {"group_id": gid, "enqueued": enqueued, "warning": warning, "filter_breakdown": breakdown}
 
 
 def auto_fill_all_dispatch_groups(
@@ -536,6 +612,7 @@ def auto_fill_all_dispatch_groups(
     profile_id: int = 1,
     group_id: Optional[int] = None,
     jitter_fn: Optional[Any] = None,
+    sync_error: str = "",
 ) -> Dict[str, Any]:
     expire_stale_dispatches(conn)
     if group_id:
@@ -553,7 +630,7 @@ def auto_fill_all_dispatch_groups(
     total_enqueued = 0
     for r in rows:
         grp = serialize_dispatch_group(r, conn)
-        res = auto_fill_dispatch_group(conn, grp, jitter_fn=jitter_fn)
+        res = auto_fill_dispatch_group(conn, grp, jitter_fn=jitter_fn, sync_error=sync_error)
         results.append(res)
         total_enqueued += int(res.get("enqueued") or 0)
         if res.get("warning"):

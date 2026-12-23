@@ -453,6 +453,7 @@ def init_db() -> None:
             product_url TEXT NOT NULL,
             is_trending INTEGER NOT NULL DEFAULT 0,
             commission_rate REAL NOT NULL DEFAULT 12.0,
+            sales_count INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT NOT NULL
         );
 
@@ -669,6 +670,7 @@ def init_db() -> None:
         ("scheduled_dispatches", "expires_at TEXT NOT NULL DEFAULT ''"),
         ("scheduled_dispatches", "target_group_jid TEXT NOT NULL DEFAULT ''"),
         ("dispatch_groups", "target_group_jid TEXT NOT NULL DEFAULT ''"),
+        ("catalog_offers", "sales_count INTEGER NOT NULL DEFAULT 0"),
     ):
         try:
             cur.execute(f"ALTER TABLE {tbl_col[0]} ADD COLUMN {tbl_col[1]}")

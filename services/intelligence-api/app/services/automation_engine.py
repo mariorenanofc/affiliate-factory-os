@@ -356,10 +356,13 @@ async def run_scheduler_tick() -> None:
             build_daily_automation_summary,
         )
 
+        from app.services.offers_catalog import ensure_fresh_catalog_offers
+
         cfg_auto = get_all_settings()
         if str(cfg_auto.get("automation_kill_switch") or "0") != "1" and (now_brt.minute % 15 == 0):
             c_fill = get_conn()
-            fill_res = auto_fill_all_dispatch_groups(c_fill)
+            sync_info = await ensure_fresh_catalog_offers(c_fill)
+            fill_res = auto_fill_all_dispatch_groups(c_fill, sync_error=str(sync_info.get("error") or ""))
             c_fill.close()
             if fill_res.get("warnings"):
                 update_settings(

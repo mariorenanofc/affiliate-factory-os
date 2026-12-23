@@ -2658,9 +2658,10 @@ def toggle_automation_kill_switch(request: Request, payload: Dict[str, Any]) -> 
 
 
 @app.post("/api/dispatch-groups/auto-fill")
-def auto_fill_dispatch_groups_endpoint(request: Request, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
+async def auto_fill_dispatch_groups_endpoint(request: Request, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
     _verify_admin_access(request)
     from app.services.dispatch_groups_service import auto_fill_all_dispatch_groups
+    from app.services.offers_catalog import ensure_fresh_catalog_offers
 
     if not is_scheduler_enabled():
         raise HTTPException(
@@ -2673,16 +2674,25 @@ def auto_fill_dispatch_groups_endpoint(request: Request, payload: Optional[Dict[
     profile_id = int(body.get("profile_id") or 1)
     group_id = int(body["group_id"]) if body.get("group_id") else None
     conn = get_conn()
-    res = auto_fill_all_dispatch_groups(conn, profile_id=profile_id, group_id=group_id)
+    sync_info = await ensure_fresh_catalog_offers(conn)
+    res = auto_fill_all_dispatch_groups(
+        conn,
+        profile_id=profile_id,
+        group_id=group_id,
+        sync_error=str(sync_info.get("error") or ""),
+    )
     conn.close()
+    res["catalog_sync"] = sync_info
     if res.get("warnings"):
         update_settings({"automation_last_autofill_warnings": json.dumps(res["warnings"], ensure_ascii=False)})
+    else:
+        update_settings({"automation_last_autofill_warnings": "[]"})
     return res
 
 
 @app.post("/api/dispatch-groups/{group_id}/auto-fill")
-def auto_fill_single_dispatch_group_endpoint(request: Request, group_id: int) -> Dict[str, Any]:
-    return auto_fill_dispatch_groups_endpoint(request, {"group_id": group_id})
+async def auto_fill_single_dispatch_group_endpoint(request: Request, group_id: int) -> Dict[str, Any]:
+    return await auto_fill_dispatch_groups_endpoint(request, {"group_id": group_id})
 
 
 @app.get("/api/automation/daily-summary")
@@ -3136,16 +3146,17 @@ def preview_dispatch_group_template(request: Request, payload: Dict[str, Any]) -
 
 
 @app.post("/api/dispatch-groups/{group_id}/trigger-now")
-def trigger_dispatch_group_now(request: Request, group_id: int) -> Dict[str, Any]:
+async def trigger_dispatch_group_now(request: Request, group_id: int) -> Dict[str, Any]:
     _verify_admin_access(request)
     from datetime import timedelta
     from app.services.dispatch_groups_service import (
+        collect_group_candidates,
         expire_stale_dispatches,
-        get_group_daily_stats,
-        offer_matches_group,
+        format_breakdown_summary,
         render_dispatch_template,
         serialize_dispatch_group,
     )
+    from app.services.offers_catalog import ensure_fresh_catalog_offers
     from app.services.scheduler_service import (
         _append_audit_entry,
         build_dispatch_idempotency_key,
@@ -3183,11 +3194,17 @@ def trigger_dispatch_group_now(request: Request, group_id: int) -> Dict[str, Any
             detail=f"Proteção Anti-Ban: aguarde {antiban['wait_minutes']} min antes de novo disparo.",
         )
 
-    candidates = [row_to_dict(r) for r in conn.execute("SELECT * FROM products WHERE affiliate_url != '' AND image_url != '' ORDER BY id DESC LIMIT 40").fetchall()]
-    chosen = next((c for c in candidates if c and offer_matches_group(c, grp)[0]), None)
+    sync_info = await ensure_fresh_catalog_offers(conn)
+    candidates, breakdown = collect_group_candidates(conn, grp)
+    chosen = candidates[0] if candidates else None
     if not chosen:
         conn.close()
-        raise HTTPException(status_code=404, detail="Nenhum produto com foto e link oficial passou nos filtros deste grupo.")
+        summary_txt = format_breakdown_summary(breakdown, grp)
+        sync_part = f" {sync_info['error']}" if sync_info.get("error") else ""
+        raise HTTPException(
+            status_code=404,
+            detail=f"Nenhuma oferta passou nos filtros deste grupo. {summary_txt}{sync_part}",
+        )
 
     text = render_dispatch_template(grp["template"], chosen)
     utc_now = now_utc()
@@ -3207,11 +3224,11 @@ def trigger_dispatch_group_now(request: Request, group_id: int) -> Dict[str, Any
         """,
         (
             grp["profile_id"],
-            chosen["id"],
+            chosen.get("_pid"),
             group_id,
             grp["target_group"],
             str(grp.get("target_group_jid") or ""),
-            chosen.get("platform") or "shopee",
+            chosen.get("store_key") or chosen.get("platform") or "shopee",
             text,
             chosen["image_url"],
             sched_iso,
