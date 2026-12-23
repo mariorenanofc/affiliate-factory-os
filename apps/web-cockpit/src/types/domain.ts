@@ -463,11 +463,13 @@ export interface ScheduledDispatch {
   product_id: number | null;
   channel: "telegram" | "whatsapp_queue";
   target_group: string;
+  target_group_jid?: string;
   origin: "manual" | "bot" | "autopilot" | "manual_direct" | "mcp";
   store_key: string;
   payload_text: string;
   media_url: string;
   scheduled_for: string;
+  is_due?: boolean;
   status: "pending" | "pending_approval" | "sending" | "sent" | "failed" | "expired" | "cancelled";
   sent_at: string;
   last_attempt_at?: string;

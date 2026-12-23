@@ -672,7 +672,13 @@ export function AutomationSection({ products, onNotify }: AutomationSectionProps
                             </span>
                           )}
                           <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[9px] uppercase">
-                            {d.status === "pending_approval" ? "Aguardando Aprovação" : d.status}
+                            {d.status === "pending_approval"
+                              ? "Aguardando Aprovação"
+                              : d.status === "pending"
+                              ? d.is_due
+                                ? "Na vez • pronto para envio"
+                                : "Agendado • aguarda horário"
+                              : d.status}
                           </span>
                         </div>
                         <p

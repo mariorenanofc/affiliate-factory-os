@@ -295,7 +295,7 @@ export default function AffiliateGuidedCockpit() {
     const loadTopSemaphore = async () => {
       try {
         const [waRes, schedRes, bridgeRes] = await Promise.all([
-          apiFetch<{ state?: string }>("/api/whatsapp-worker/status").catch(() => ({ state: "not_configured" })),
+          apiFetch<{ state?: string }>("/api/whatsapp-worker/status").catch(() => null),
           apiFetch<{ counts?: { pending_total?: number; sent_today?: number }; upcoming?: unknown[] }>("/api/scheduler").catch(() => null),
           apiFetch<{ items?: Array<{ status?: string }> }>("/api/agent-tasks?summary=1").catch(() => null),
         ]);
@@ -304,15 +304,17 @@ export default function AffiliateGuidedCockpit() {
           setApiOnline(true);
           setConnectionError("");
         }
-        const openBridge = (bridgeRes?.items || []).filter(
-          (t) => t.status && t.status !== "done"
-        ).length;
-        setTopSemaphore({
-          waState: waRes?.state || "not_configured",
-          pendingTotal: schedRes?.counts?.pending_total ?? (schedRes?.upcoming?.length || 0),
-          sentToday: schedRes?.counts?.sent_today ?? 0,
-          bridgeOpen: openBridge,
-        });
+        const openBridge = bridgeRes
+          ? (bridgeRes.items || []).filter((t) => t.status && t.status !== "done").length
+          : null;
+        setTopSemaphore((prev) => ({
+          waState: waRes?.state || prev.waState,
+          pendingTotal: schedRes
+            ? (schedRes.counts?.pending_total ?? (schedRes.upcoming?.length || 0))
+            : prev.pendingTotal,
+          sentToday: schedRes ? (schedRes.counts?.sent_today ?? 0) : prev.sentToday,
+          bridgeOpen: openBridge !== null ? openBridge : prev.bridgeOpen,
+        }));
       } catch {
         // mantém último estado do semáforo
       }
