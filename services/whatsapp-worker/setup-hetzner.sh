@@ -48,7 +48,7 @@ if [ ! -f "${WORKER_DIR}/.env" ]; then
   fi
   cat > "${WORKER_DIR}/.env" <<EOF
 PORT=8090
-API_BASE=https://affiliate-factory-api.onrender.com
+API_BASE=http://127.0.0.1:8000
 MEDIA_WORKER_BASE=https://affiliate-factory-media-worker-e7rcg65r5q-uc.a.run.app
 MEDIA_WORKER_SECRET=${MEDIA_SECRET}
 WA_WORKER_SECRET=${WA_SECRET}
@@ -82,10 +82,10 @@ systemctl enable --now whatsapp-worker
 
 echo "==> 5/6 Configurando HTTPS automatico com Caddy (<IP>.sslip.io) e UFW..."
 PUBLIC_IP="$(curl -fsS https://api.ipify.org)"
-DOMAIN="${PUBLIC_IP}.sslip.io"
+WA_DOMAIN="${WA_DOMAIN:-${PUBLIC_IP}.sslip.io}"
 
 cat > /etc/caddy/Caddyfile <<EOF
-${DOMAIN} {
+${WA_DOMAIN} {
     reverse_proxy 127.0.0.1:8090
 }
 EOF
@@ -120,7 +120,7 @@ WA_SECRET_PRINT="$(grep '^WA_WORKER_SECRET=' "${WORKER_DIR}/.env" | cut -d= -f2-
 echo ""
 echo "================================================================"
 echo "WhatsApp Worker instalado com HTTPS na Hetzner!"
-echo "Adicione no Render (affiliate-factory-api -> Environment):"
-echo "  WA_WORKER_URL=https://${DOMAIN}"
+echo "Adicione no .env da API (services/intelligence-api/.env):"
+echo "  WA_WORKER_URL=http://127.0.0.1:8090"
 echo "  WA_WORKER_SECRET=${WA_SECRET_PRINT}"
 echo "================================================================"

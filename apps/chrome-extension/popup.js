@@ -1,4 +1,4 @@
-const API = "https://affiliate-factory-api.onrender.com";
+const API = "https://api.mariorenanofc.com.br";
 
 let activeUrl = "";
 let activeTabId = null;

@@ -18,7 +18,7 @@ function getServerApiBase(): string {
     process.env.NEXT_API_BASE ||
     process.env.NEXT_PUBLIC_API_BASE ||
     process.env.NEXT_PUBLIC_API_URL ||
-    "https://affiliate-factory-api.onrender.com"
+    "https://api.mariorenanofc.com.br"
   ).replace(/\/+$/, "");
 }
 

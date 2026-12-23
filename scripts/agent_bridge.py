@@ -2,7 +2,7 @@
 """CLI local da Ponte Muse <-> Agente Desenvolvedor.
 
 Requer variaveis de ambiente:
-  AFFILIATE_API_URL (default: https://affiliate-factory-api.onrender.com)
+  AFFILIATE_API_URL (default: https://api.mariorenanofc.com.br)
   MCP_ACCESS_TOKEN  (token admin do painel/API)
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional
 
 
 def _request(method: str, path: str, body: Optional[Dict[str, Any]] = None) -> Any:
-    base = os.environ.get("AFFILIATE_API_URL", "https://affiliate-factory-api.onrender.com").rstrip("/")
+    base = os.environ.get("AFFILIATE_API_URL", "https://api.mariorenanofc.com.br").rstrip("/")
     token = os.environ.get("MCP_ACCESS_TOKEN", "").strip()
     if not token:
         print("ERRO: defina MCP_ACCESS_TOKEN no ambiente antes de usar a ponte.", file=sys.stderr)

@@ -1909,6 +1909,23 @@ def _verify_worker_or_admin_token(request: Request) -> None:
     raise HTTPException(status_code=401, detail="Acesso não autorizado ao Media Worker.")
 
 
+def _verify_wa_worker_or_admin_token(request: Request) -> None:
+    wa_secret = str(os.environ.get("WA_WORKER_SECRET") or "").strip()
+    admin_tokens = _get_all_admin_tokens()
+    if not wa_secret and not admin_tokens:
+        raise HTTPException(
+            status_code=503,
+            detail="WhatsApp Worker bloqueado (fail-closed): configure WA_WORKER_SECRET ou MCP_ACCESS_TOKEN.",
+        )
+    got_worker = str(request.headers.get("x-worker-token") or "").strip()
+    got_mcp = str(request.headers.get("x-mcp-token") or "").strip()
+    if wa_secret and got_worker and hmac.compare_digest(got_worker, wa_secret):
+        return
+    if got_mcp and any(hmac.compare_digest(got_mcp, tok) for tok in admin_tokens):
+        return
+    raise HTTPException(status_code=401, detail="Acesso não autorizado ao WhatsApp Worker.")
+
+
 @app.post("/api/videos/download-url")
 async def download_and_compress_video_url(request: Request, payload: Dict[str, Any]) -> Dict[str, Any]:
     _verify_worker_or_admin_token(request)
@@ -2673,7 +2690,7 @@ def get_daily_automation_summary(request: Request) -> Dict[str, Any]:
 
 @app.post("/api/whatsapp-worker/heartbeat")
 def whatsapp_worker_heartbeat(request: Request, payload: Dict[str, Any]) -> Dict[str, Any]:
-    _verify_worker_or_admin_token(request)
+    _verify_wa_worker_or_admin_token(request)
     from app.services.scheduler_service import format_utc_iso, now_utc
 
     now_iso = format_utc_iso(now_utc())

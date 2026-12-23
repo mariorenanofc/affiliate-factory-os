@@ -14,7 +14,7 @@ const {
 } = require("@whiskeysockets/baileys");
 
 const PORT = Number(process.env.PORT || 8090);
-const API_BASE = (process.env.API_BASE || "https://affiliate-factory-api.onrender.com").replace(/\/+$/, "");
+const API_BASE = (process.env.API_BASE || "https://api.mariorenanofc.com.br").replace(/\/+$/, "");
 const MEDIA_WORKER_BASE = (process.env.MEDIA_WORKER_BASE || API_BASE).replace(/\/+$/, "");
 const MEDIA_WORKER_SECRET = (process.env.MEDIA_WORKER_SECRET || "").trim();
 const WA_WORKER_SECRET = (process.env.WA_WORKER_SECRET || MEDIA_WORKER_SECRET || "").trim();

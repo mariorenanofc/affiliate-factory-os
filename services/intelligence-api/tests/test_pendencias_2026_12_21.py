@@ -233,6 +233,39 @@ def test_task5_scheduler_disabled_flag():
         os.environ.pop("SCHEDULER_ENABLED", None)
 
 
+def test_wa_worker_heartbeat_uses_wa_worker_secret_only():
+    os.environ["WA_WORKER_SECRET"] = "wa-only-secret"
+    os.environ["MEDIA_WORKER_SECRET"] = "media-only-secret"
+    try:
+        # Sem token -> 401
+        r_none = unauth_client.post("/api/whatsapp-worker/heartbeat", json={"state": "connected"})
+        assert r_none.status_code == 401
+        # Com segredo do Media Worker -> 401 (segredos separados!)
+        r_wrong = unauth_client.post(
+            "/api/whatsapp-worker/heartbeat",
+            headers={"X-Worker-Token": "media-only-secret"},
+            json={"state": "connected"},
+        )
+        assert r_wrong.status_code == 401
+        # Com segredo do WhatsApp Worker -> 200
+        r_ok = unauth_client.post(
+            "/api/whatsapp-worker/heartbeat",
+            headers={"X-Worker-Token": "wa-only-secret"},
+            json={"state": "connected", "phone": "5511999999999"},
+        )
+        assert r_ok.status_code == 200 and r_ok.json()["ok"] is True
+        # Media Worker recusa segredo do WhatsApp Worker -> 401
+        r_media_wrong = unauth_client.post(
+            "/api/videos/download-url",
+            headers={"X-Worker-Token": "wa-only-secret"},
+            json={"url": "https://tiktok.com/@a/video/1"},
+        )
+        assert r_media_wrong.status_code == 401
+    finally:
+        os.environ.pop("WA_WORKER_SECRET", None)
+        os.environ["MEDIA_WORKER_SECRET"] = "test-worker-secret"
+
+
 if __name__ == "__main__":
     test_item8_agent_bridge_flow_and_auth()
     test_item1_register_published_seed_and_7d_dedupe()
@@ -240,4 +273,5 @@ if __name__ == "__main__":
     test_item5_ml_generate_promotion_fails_without_tag_or_real_price()
     test_task3_cleanup_incomplete_products()
     test_task5_scheduler_disabled_flag()
+    test_wa_worker_heartbeat_uses_wa_worker_secret_only()
     print("ALL 21/12 PENDENCIAS TESTS PASSED!")

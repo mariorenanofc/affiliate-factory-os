@@ -37,7 +37,7 @@ SCHEDULER_ENABLED=false
 WA_WORKER_URL=http://127.0.0.1:8090
 WA_WORKER_SECRET=PREENCHA_IGUAL_AO_WHATSAPP_WORKER
 DATABASE_URL=PREENCHA_COM_NEON_POOLER_URL
-MCP_ACCESS_TOKEN=PREENCHA_COM_TOKEN_ADMIN_DO_RENDER
+MCP_ACCESS_TOKEN=PREENCHA_COM_MCP_ACCESS_TOKEN
 GEMINI_API_KEY=PREENCHA_COM_CHAVE_GEMINI
 MEDIA_WORKER_URL=https://affiliate-factory-media-worker-e7rcg65r5q-uc.a.run.app
 MEDIA_WORKER_SECRET=PREENCHA_IGUAL_AO_CLOUD_RUN
@@ -80,9 +80,8 @@ if ! grep -q "PREENCHA_" "${API_DIR}/.env"; then
   systemctl restart whatsapp-worker || true
 fi
 
-echo "==> 5/5 Configurando Caddy HTTPS (api.<IP>.sslip.io) e backup diario estendido..."
-PUBLIC_IP="$(curl -fsS https://api.ipify.org)"
-API_DOMAIN="api.${PUBLIC_IP}.sslip.io"
+echo "==> 5/5 Configurando Caddy HTTPS (API_DOMAIN) e backup diario estendido..."
+API_DOMAIN="${API_DOMAIN:-api.mariorenanofc.com.br}"
 if ! grep -q "${API_DOMAIN}" /etc/caddy/Caddyfile 2>/dev/null; then
   cat >> /etc/caddy/Caddyfile <<EOF
 
@@ -113,7 +112,7 @@ echo "================================================================"
 echo "API preparada na Hetzner!"
 echo "Host HTTPS da API: https://${API_DOMAIN}"
 echo "Proximos passos:"
-echo "  1. Preencha ${API_DIR}/.env (copie os valores do Render)"
+echo "  1. Preencha ${API_DIR}/.env com suas credenciais"
 echo "  2. sudo systemctl restart affiliate-factory-api"
 echo "  3. Teste paralelo: curl -fsS https://${API_DOMAIN}/health"
 echo "     (deve retornar scheduler_enabled: false)"

@@ -25,7 +25,7 @@ from typing import Dict, List, Optional, Tuple
 
 import httpx
 
-DEFAULT_API_BASE = "https://affiliate-factory-api.onrender.com"
+DEFAULT_API_BASE = "https://api.mariorenanofc.com.br"
 REMOTE_MEDIA_DIR = "/sdcard/Download/AffiliateFactory"
 SHOPEE_PKG = "com.shopee.br"
 

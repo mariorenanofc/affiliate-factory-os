@@ -54,19 +54,18 @@ Guia completo para rodar `services/intelligence-api` junto ao `services/whatsapp
 
 ## 5. Onde a URL do Render está fixa (atualizar no corte)
 
-1. **Painel Vercel:** Environment Variable `NEXT_PUBLIC_API_URL` (e `NEXT_API_URL` se usada) → `https://api.62.238.116.186.sslip.io` + Redeploy.
-2. **Fallback no painel:** `apps/web-cockpit/src/app/oferta/[id]/page.tsx` (linha 21).
-3. **Extensão Chrome:** `apps/chrome-extension/popup.js` (`const API = ...`) — `manifest.json` já inclui `https://api.62.238.116.186.sslip.io/*` em `host_permissions`.
+1. **Painel Vercel:** Environment Variable `NEXT_PUBLIC_API_URL` / `NEXT_API_BASE` → `https://api.mariorenanofc.com.br` + Redeploy.
+2. **Fallback no painel:** `apps/web-cockpit/src/app/oferta/[id]/page.tsx` → default `https://api.mariorenanofc.com.br`.
+3. **Extensão Chrome:** `apps/chrome-extension/popup.js` e `manifest.json` → `https://api.mariorenanofc.com.br`.
 4. **Scripts / Ponte / Android (.exe):**
-   - `scripts/agent_bridge.py` (ou `AFFILIATE_API_URL` no ambiente)
-   - `scripts/android_draft_bridge.py` (`AFFILIATE_API_URL`)
+   - `scripts/agent_bridge.py` (`AFFILIATE_API_URL`) → default `https://api.mariorenanofc.com.br`
+   - `scripts/android_draft_bridge.py` (`AFFILIATE_API_URL`) → default `https://api.mariorenanofc.com.br`
    - `services/whatsapp-worker/.env` (`API_BASE=http://127.0.0.1:8000`)
-5. **Keep-alive do Render:** `.github/workflows/keep-alive.yml` (pode ser desativado após suspender o Render).
 
 ---
 
 ## 6. Health, CORS e Segurança pós-corte
 
-- `GET https://api.62.238.116.186.sslip.io/health` retorna `status: "online"` e `scheduler_enabled`.
+- `GET https://api.mariorenanofc.com.br/health` retorna `status: "online"` e `scheduler_enabled`.
 - CORS já libera `https://affiliatefactory.vercel.app` via `ALLOWED_ORIGINS` e `allow_origin_regex`.
 - Rotas internas/de escrita retornam `401/403` sem `X-MCP-Token` (fail-closed).
