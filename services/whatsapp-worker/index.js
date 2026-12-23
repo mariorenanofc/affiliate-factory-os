@@ -36,6 +36,7 @@ let processingQueue = false;
 let socketStarting = false;
 let qrHeartbeatTimer = null;
 let groupsCache = [];
+let groupsCachedAt = 0;
 
 function safeEqual(a, b) {
   if (!a || !b) return false;
@@ -53,15 +54,26 @@ function normalizeText(s) {
     .trim();
 }
 
-async function refreshGroupsList() {
+async function refreshGroupsList(force = false) {
   if (!sock || connectionState !== "connected") return [];
+  if (!force && groupsCache.length > 0 && Date.now() - groupsCachedAt < 15000) {
+    return groupsCache;
+  }
   try {
+    const myNum = String(sock.user?.id || "").split(":")[0].split("@")[0];
     const all = await sock.groupFetchAllParticipating();
-    groupsCache = Object.values(all || {}).map((g) => ({
-      jid: g.id,
-      subject: g.subject || "",
-      participants: Array.isArray(g.participants) ? g.participants.length : 0,
-    }));
+    groupsCache = Object.values(all || {}).map((g) => {
+      const parts = Array.isArray(g.participants) ? g.participants : [];
+      const me = parts.find((p) => String(p.id || "").split(":")[0].split("@")[0] === myNum);
+      const isAdmin = Boolean(me && (me.admin === "admin" || me.admin === "superadmin"));
+      return {
+        jid: g.id,
+        subject: g.subject || "",
+        participants: parts.length,
+        is_admin: isAdmin,
+      };
+    });
+    groupsCachedAt = Date.now();
   } catch (err) {
     lastError = `Erro ao listar grupos: ${err.message}`;
   }
@@ -147,10 +159,29 @@ async function processDueQueueOnce() {
     );
     if (!dueItem) return;
 
+    const targetJidRaw = String(dueItem.target_group_jid || "").trim();
     const targetName = dueItem.target_group || "Achadinhos & Ofertas VIP";
-    const groupJid = await findTargetGroupJid(targetName);
-    if (!groupJid) {
-      return; // Grupo não encontrado nesta conta WA; não dá claim
+    let groupJid = null;
+    if (targetJidRaw && targetJidRaw.endsWith("@g.us")) {
+      const freshGroups = await refreshGroupsList(false);
+      const found = freshGroups.find((g) => g.jid === targetJidRaw);
+      if (!found) {
+        await fetch(`${API_BASE}/api/scheduler/${dueItem.id}/fail`, {
+          method: "POST",
+          headers: apiHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            instance_id: INSTANCE_ID,
+            error_message: `Grupo alvo (${targetJidRaw}) não encontrado na conta conectada ou o número saiu do grupo.`,
+          }),
+        }).catch(() => {});
+        return;
+      }
+      groupJid = found.jid;
+    } else {
+      groupJid = await findTargetGroupJid(targetName);
+      if (!groupJid) {
+        return; // Grupo legado sem JID não encontrado; não dá claim
+      }
     }
 
     // 1. Claim atômico no backend
@@ -334,6 +365,25 @@ function startHttpServer() {
     if (!safeEqual(token, WA_WORKER_SECRET)) {
       res.writeHead(401, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ detail: "Não autorizado." }));
+      return;
+    }
+
+    if (req.method === "GET" && urlPath === "/groups") {
+      if (!sock || connectionState !== "connected") {
+        res.writeHead(409, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: false,
+            connected: false,
+            detail: "WhatsApp desconectado. Pareie o QR Code antes de listar os grupos.",
+            groups: [],
+          })
+        );
+        return;
+      }
+      const groups = await refreshGroupsList(false);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, connected: true, groups }));
       return;
     }
 

@@ -502,15 +502,16 @@ def auto_fill_dispatch_group(
         conn.execute(
             """
             INSERT INTO scheduled_dispatches (
-                profile_id, product_id, dispatch_group_id, channel, target_group, origin, store_key,
+                profile_id, product_id, dispatch_group_id, channel, target_group, target_group_jid, origin, store_key,
                 payload_text, media_url, scheduled_for, expires_at, status, idempotency_key, audit_log_json, created_at
-            ) VALUES (?, ?, ?, 'whatsapp_queue', ?, 'auto_fill', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, 'whatsapp_queue', ?, ?, 'auto_fill', ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 int(group.get("profile_id") or 1),
                 cand.get("_pid"),
                 gid,
                 group["target_group"],
+                str(group.get("target_group_jid") or ""),
                 str(cand.get("store_key") or cand.get("platform") or "shopee"),
                 text,
                 str(cand.get("image_url") or ""),

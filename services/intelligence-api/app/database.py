@@ -667,6 +667,8 @@ def init_db() -> None:
         ("scheduled_dispatches", "idempotency_key TEXT NOT NULL DEFAULT ''"),
         ("scheduled_dispatches", "dispatch_group_id INTEGER"),
         ("scheduled_dispatches", "expires_at TEXT NOT NULL DEFAULT ''"),
+        ("scheduled_dispatches", "target_group_jid TEXT NOT NULL DEFAULT ''"),
+        ("dispatch_groups", "target_group_jid TEXT NOT NULL DEFAULT ''"),
     ):
         try:
             cur.execute(f"ALTER TABLE {tbl_col[0]} ADD COLUMN {tbl_col[1]}")

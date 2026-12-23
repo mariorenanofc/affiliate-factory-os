@@ -66,7 +66,11 @@ def test_phase1_preset_template_preview_and_validation():
     # Variável desconhecida -> 400
     bad = client.post(
         "/api/dispatch-groups",
-        json={"preset_key": "vip_safe", "template": "Oi {desconhecida} 👉 {link}"},
+        json={
+            "preset_key": "vip_safe",
+            "target_group_jid": "120363000000000001@g.us",
+            "template": "Oi {desconhecida} 👉 {link}",
+        },
     )
     assert bad.status_code == 400
     assert "desconhecida" in bad.json()["detail"]
@@ -74,7 +78,12 @@ def test_phase1_preset_template_preview_and_validation():
     # Criação com preset seguro (força >= 30 min mesmo se passar 10)
     ok = client.post(
         "/api/dispatch-groups",
-        json={"preset_key": "vip_safe", "min_interval_minutes": 10, "min_sales": 0},
+        json={
+            "preset_key": "vip_safe",
+            "target_group_jid": "120363000000000001@g.us",
+            "min_interval_minutes": 10,
+            "min_sales": 0,
+        },
     )
     assert ok.status_code == 200, ok.text
     grp = ok.json()["item"]
@@ -120,6 +129,7 @@ def test_phase1_ttl_daily_limit_and_kill_switch():
         "/api/dispatch-groups",
         json={
             "preset_key": "vip_safe",
+            "target_group_jid": "120363000000000001@g.us",
             "min_sales": 0,
             "daily_limit": 1,
             "approval_mode": "auto",
@@ -168,7 +178,12 @@ def test_phase1_batch_approve_and_remove():
     reset_db()
     grp = client.post(
         "/api/dispatch-groups",
-        json={"preset_key": "vip_safe", "min_sales": 0, "approval_mode": "manual"},
+        json={
+            "preset_key": "vip_safe",
+            "target_group_jid": "120363000000000001@g.us",
+            "min_sales": 0,
+            "approval_mode": "manual",
+        },
     ).json()["item"]
     t = client.post(f"/api/dispatch-groups/{grp['id']}/trigger-now")
     assert t.status_code == 200

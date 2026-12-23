@@ -304,6 +304,50 @@ def test_task7_wa_status_qr_age_and_bridge_summary():
         os.environ.pop("WA_WORKER_SECRET", None)
 
 
+def test_task8_dispatch_group_jid_required_and_worker_groups():
+    reset_db()
+    assert unauth_client.get("/api/whatsapp-worker/groups").status_code == 401
+
+    os.environ.pop("WA_WORKER_URL", None)
+    wg = client.get("/api/whatsapp-worker/groups")
+    assert wg.status_code == 200
+    assert wg.json()["connected"] is False
+    assert wg.json()["groups"] == []
+
+    no_jid = client.post("/api/dispatch-groups", json={"preset_key": "vip_safe"})
+    assert no_jid.status_code == 400
+    assert "JID" in no_jid.json()["detail"]
+
+    bad_jid = client.post(
+        "/api/dispatch-groups",
+        json={"preset_key": "vip_safe", "target_group_jid": "grupo-sem-sufixo"},
+    )
+    assert bad_jid.status_code == 400
+
+    ok = client.post(
+        "/api/dispatch-groups",
+        json={
+            "preset_key": "vip_safe",
+            "target_group": "Achadinhos VIP",
+            "target_group_jid": "120363000000000001@g.us",
+        },
+    )
+    assert ok.status_code == 200, ok.text
+    gid = ok.json()["item"]["id"]
+    assert ok.json()["item"]["target_group_jid"] == "120363000000000001@g.us"
+
+    upd = client.put(
+        f"/api/dispatch-groups/{gid}",
+        json={
+            "target_group": "Achadinhos VIP Migrado",
+            "target_group_jid": "120363000000000002@g.us",
+        },
+    )
+    assert upd.status_code == 200, upd.text
+    assert upd.json()["item"]["target_group_jid"] == "120363000000000002@g.us"
+    assert upd.json()["item"]["target_group"] == "Achadinhos VIP Migrado"
+
+
 if __name__ == "__main__":
     test_item8_agent_bridge_flow_and_auth()
     test_item1_register_published_seed_and_7d_dedupe()
@@ -313,4 +357,5 @@ if __name__ == "__main__":
     test_task5_scheduler_disabled_flag()
     test_wa_worker_heartbeat_uses_wa_worker_secret_only()
     test_task7_wa_status_qr_age_and_bridge_summary()
+    test_task8_dispatch_group_jid_required_and_worker_groups()
     print("ALL 21/12 PENDENCIAS TESTS PASSED!")

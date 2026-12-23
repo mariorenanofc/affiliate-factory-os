@@ -11,6 +11,7 @@ export interface DispatchGroupItem {
   name: string;
   preset_key: string;
   target_group: string;
+  target_group_jid?: string;
   enabled: boolean;
   min_discount_pct: number;
   price_min: number;
@@ -101,7 +102,12 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
   const [editingId, setEditingId] = useState<number | null>(null);
   const [presetKey, setPresetKey] = useState<string>("vip_safe");
   const [name, setName] = useState<string>("Grupo VIP — Seguro");
-  const [targetGroup, setTargetGroup] = useState<string>("Achadinhos & Ofertas VIP");
+  const [targetGroup, setTargetGroup] = useState<string>("");
+  const [targetGroupJid, setTargetGroupJid] = useState<string>("");
+  const [waGroups, setWaGroups] = useState<Array<{ jid: string; subject: string; participants: number; is_admin?: boolean }>>([]);
+  const [waGroupsError, setWaGroupsError] = useState<string>("");
+  const [waGroupSearch, setWaGroupSearch] = useState<string>("");
+  const [loadingWaGroups, setLoadingWaGroups] = useState<boolean>(false);
   const [minDiscount, setMinDiscount] = useState<number>(15);
   const [priceMin, setPriceMin] = useState<number>(15);
   const [priceMax, setPriceMax] = useState<number>(120);
@@ -120,6 +126,27 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
   const [dailySummary, setDailySummary] = useState<DailySummary | null>(null);
   const [waStatus, setWaStatus] = useState<WaWorkerStatus | null>(null);
   const [waModalOpen, setWaModalOpen] = useState<boolean>(false);
+
+  const loadWaGroups = useCallback(async () => {
+    setLoadingWaGroups(true);
+    setWaGroupsError("");
+    try {
+      const gRes = await apiFetch<{
+        ok: boolean;
+        connected: boolean;
+        detail?: string;
+        groups: Array<{ jid: string; subject: string; participants: number; is_admin?: boolean }>;
+      }>("/api/whatsapp-worker/groups");
+      setWaGroups(gRes.groups || []);
+      if (!gRes.connected && gRes.detail) {
+        setWaGroupsError(gRes.detail);
+      }
+    } catch (err: unknown) {
+      setWaGroupsError(extrairMensagemErro(err));
+    } finally {
+      setLoadingWaGroups(false);
+    }
+  }, []);
 
   const loadGroups = useCallback(async () => {
     setLoadError("");
@@ -140,6 +167,7 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
       setKillSwitch(Boolean(res.kill_switch));
       if (sumRes) setDailySummary(sumRes);
       if (waRes) setWaStatus(waRes);
+      void loadWaGroups();
     } catch (err: unknown) {
       const msg = extrairMensagemErro(err);
       setLoadError(msg);
@@ -147,7 +175,7 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
     } finally {
       setLoading(false);
     }
-  }, [onNotify]);
+  }, [onNotify, loadWaGroups]);
 
   useEffect(() => {
     void loadGroups();
@@ -188,12 +216,17 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!targetGroupJid || !targetGroupJid.endsWith("@g.us")) {
+      onNotify("Selecione um grupo real do WhatsApp na lista conectada (texto livre não é permitido).");
+      return;
+    }
     setBusy(true);
     try {
       const payload = {
         preset_key: presetKey,
         name,
         target_group: targetGroup,
+        target_group_jid: targetGroupJid,
         min_discount_pct: minDiscount,
         price_min: priceMin,
         price_max: priceMax,
@@ -441,7 +474,17 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-500 mt-0.5">
-                    Destino: <strong>{g.target_group}</strong> • Intervalo ≥ {g.min_interval_minutes} min • TTL {g.queue_ttl_hours}h
+                    Destino: <strong>{g.target_group}</strong>
+                    {g.target_group_jid ? (
+                      <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-mono text-[10px]">
+                        JID vinculado ✓
+                      </span>
+                    ) : (
+                      <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 font-bold text-[10px]">
+                        Sem JID — clique em Editar para selecionar o grupo real
+                      </span>
+                    )}{" "}
+                    • Intervalo ≥ {g.min_interval_minutes} min • TTL {g.queue_ttl_hours}h
                   </div>
                 </div>
               </div>
@@ -522,6 +565,7 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
                     setPresetKey(g.preset_key);
                     setName(g.name);
                     setTargetGroup(g.target_group);
+                    setTargetGroupJid(g.target_group_jid || "");
                     setMinDiscount(g.min_discount_pct);
                     setPriceMin(g.price_min);
                     setPriceMax(g.price_max);
@@ -597,12 +641,60 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
             />
           </div>
           <div>
-            <label className="block font-bold mb-1">Grupo WhatsApp Alvo</label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="font-bold">Grupo WhatsApp Alvo (lista real)</label>
+              <button
+                type="button"
+                disabled={loadingWaGroups}
+                onClick={() => void loadWaGroups()}
+                className="text-[10px] font-bold text-orange-500 hover:underline cursor-pointer"
+              >
+                {loadingWaGroups ? "Atualizando..." : "Atualizar grupos"}
+              </button>
+            </div>
             <input
-              value={targetGroup}
-              onChange={(e) => setTargetGroup(e.target.value)}
-              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2"
+              type="text"
+              value={waGroupSearch}
+              onChange={(e) => setWaGroupSearch(e.target.value)}
+              placeholder="Buscar grupo pelo nome..."
+              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-1.5 mb-1.5 text-[11px]"
             />
+            <select
+              value={targetGroupJid}
+              onChange={(e) => {
+                const jid = e.target.value;
+                setTargetGroupJid(jid);
+                const found = waGroups.find((wg) => wg.jid === jid);
+                if (found) setTargetGroup(found.subject);
+              }}
+              className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2"
+            >
+              <option value="">
+                {waGroups.length === 0
+                  ? "Conecte o WhatsApp para listar os grupos..."
+                  : "Selecione um grupo da conta..."}
+              </option>
+              {waGroups
+                .filter((wg) =>
+                  !waGroupSearch.trim()
+                    ? true
+                    : wg.subject.toLowerCase().includes(waGroupSearch.trim().toLowerCase())
+                )
+                .map((wg) => (
+                  <option key={wg.jid} value={wg.jid}>
+                    {wg.subject} ({wg.participants} membros{wg.is_admin ? " • Admin ✓" : ""})
+                  </option>
+                ))}
+            </select>
+            {waGroupsError && (
+              <p className="text-[10px] text-amber-500 mt-1">{waGroupsError}</p>
+            )}
+            {targetGroupJid && (
+              <div className="mt-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-800 px-2.5 py-1.5 text-[10px] text-emerald-800 dark:text-emerald-200">
+                <strong>Selecionado:</strong> {targetGroup} •{" "}
+                {waGroups.find((wg) => wg.jid === targetGroupJid)?.participants ?? "?"} membros
+              </div>
+            )}
           </div>
           <div>
             <label className="block font-bold mb-1">Modo de Aprovação</label>

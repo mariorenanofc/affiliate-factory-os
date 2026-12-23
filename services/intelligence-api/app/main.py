@@ -2819,6 +2819,42 @@ async def whatsapp_worker_status(request: Request) -> Dict[str, Any]:
     return result
 
 
+@app.get("/api/whatsapp-worker/groups")
+async def whatsapp_worker_groups(request: Request) -> Dict[str, Any]:
+    _verify_admin_access(request)
+    wa_url = str(os.environ.get("WA_WORKER_URL") or "").strip().rstrip("/")
+    wa_secret = str(os.environ.get("WA_WORKER_SECRET") or os.environ.get("MEDIA_WORKER_SECRET") or "").strip()
+    if not wa_url:
+        return {
+            "ok": False,
+            "connected": False,
+            "detail": "Servidor WhatsApp ainda não configurado (WA_WORKER_URL ausente).",
+            "groups": [],
+        }
+    import httpx
+
+    try:
+        headers = {"X-Worker-Token": wa_secret} if wa_secret else {}
+        async with httpx.AsyncClient(timeout=4.0) as client_http:
+            r = await client_http.get(f"{wa_url}/groups", headers=headers)
+        data = r.json() if r.content else {}
+        if r.status_code == 200:
+            return {"ok": True, "connected": True, "groups": data.get("groups") or []}
+        return {
+            "ok": False,
+            "connected": False,
+            "detail": data.get("detail") or "WhatsApp desconectado. Conecte o QR Code antes de listar os grupos.",
+            "groups": [],
+        }
+    except Exception as err:
+        return {
+            "ok": False,
+            "connected": False,
+            "detail": f"Não foi possível consultar os grupos no worker: {err}",
+            "groups": [],
+        }
+
+
 @app.post("/api/whatsapp-worker/action")
 async def whatsapp_worker_action(request: Request, payload: Dict[str, Any]) -> Dict[str, Any]:
     _verify_admin_access(request)
@@ -2881,6 +2917,12 @@ def create_dispatch_group(request: Request, payload: Dict[str, Any]) -> Dict[str
     base = dict(DISPATCH_PRESETS.get(preset_key, DISPATCH_PRESETS["vip_safe"]))
     name = sanitizar_texto_livre(str(payload.get("name") or base["name"]), 120)
     target_group = sanitizar_texto_livre(str(payload.get("target_group") or base["target_group"]), 120)
+    target_group_jid = str(payload.get("target_group_jid") or "").strip()
+    if not target_group_jid or not target_group_jid.endswith("@g.us"):
+        raise HTTPException(
+            status_code=400,
+            detail="Selecione um grupo real da conta conectada do WhatsApp (JID @g.us obrigatório; texto livre não é aceito).",
+        )
     if not name or not target_group:
         raise HTTPException(status_code=400, detail="Informe o nome e o grupo alvo do WhatsApp.")
 
@@ -2901,18 +2943,19 @@ def create_dispatch_group(request: Request, payload: Dict[str, Any]) -> Dict[str
     cur.execute(
         """
         INSERT INTO dispatch_groups (
-            profile_id, name, preset_key, target_group, channel, enabled,
+            profile_id, name, preset_key, target_group, target_group_jid, channel, enabled,
             min_discount_pct, price_min, price_max, min_sales,
             keywords_required_json, keywords_blocked_json, stores_json,
             daily_limit, window_start, window_end, min_interval_minutes,
             template, approval_mode, queue_ttl_hours, dedupe_days, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 'whatsapp_queue', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, 'whatsapp_queue', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             int(payload.get("profile_id") or 1),
             name,
             preset_key,
             target_group,
+            target_group_jid,
             1 if payload.get("enabled", True) else 0,
             float(payload.get("min_discount_pct") if payload.get("min_discount_pct") is not None else base["min_discount_pct"]),
             float(payload.get("price_min") if payload.get("price_min") is not None else base["price_min"]),
@@ -2965,10 +3008,20 @@ def update_dispatch_group(request: Request, group_id: int, payload: Dict[str, An
         conn.close()
         raise HTTPException(status_code=400, detail=str(err))
 
+    new_jid = str(
+        payload.get("target_group_jid") if payload.get("target_group_jid") is not None else existing.get("target_group_jid") or ""
+    ).strip()
+    if not new_jid or not new_jid.endswith("@g.us"):
+        conn.close()
+        raise HTTPException(
+            status_code=400,
+            detail="Selecione um grupo real da conta conectada do WhatsApp (JID @g.us obrigatório; texto livre não é aceito).",
+        )
+
     conn.execute(
         """
         UPDATE dispatch_groups
-        SET name = ?, preset_key = ?, target_group = ?, enabled = ?,
+        SET name = ?, preset_key = ?, target_group = ?, target_group_jid = ?, enabled = ?,
             min_discount_pct = ?, price_min = ?, price_max = ?, min_sales = ?,
             keywords_required_json = ?, keywords_blocked_json = ?, stores_json = ?,
             daily_limit = ?, window_start = ?, window_end = ?, min_interval_minutes = ?,
@@ -2979,6 +3032,7 @@ def update_dispatch_group(request: Request, group_id: int, payload: Dict[str, An
             sanitizar_texto_livre(str(payload.get("name") or existing["name"]), 120),
             str(payload.get("preset_key") or existing["preset_key"]),
             sanitizar_texto_livre(str(payload.get("target_group") or existing["target_group"]), 120),
+            new_jid,
             1 if payload.get("enabled", existing["enabled"]) else 0,
             float(payload.get("min_discount_pct") if payload.get("min_discount_pct") is not None else existing["min_discount_pct"]),
             float(payload.get("price_min") if payload.get("price_min") is not None else existing["price_min"]),
@@ -3147,15 +3201,16 @@ def trigger_dispatch_group_now(request: Request, group_id: int) -> Dict[str, Any
     cur.execute(
         """
         INSERT INTO scheduled_dispatches (
-            profile_id, product_id, dispatch_group_id, channel, target_group, origin, store_key,
+            profile_id, product_id, dispatch_group_id, channel, target_group, target_group_jid, origin, store_key,
             payload_text, media_url, scheduled_for, expires_at, status, idempotency_key, audit_log_json, created_at
-        ) VALUES (?, ?, ?, 'whatsapp_queue', ?, 'dispatch_group', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, 'whatsapp_queue', ?, ?, 'dispatch_group', ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             grp["profile_id"],
             chosen["id"],
             group_id,
             grp["target_group"],
+            str(grp.get("target_group_jid") or ""),
             chosen.get("platform") or "shopee",
             text,
             chosen["image_url"],

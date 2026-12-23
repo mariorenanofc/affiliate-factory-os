@@ -69,6 +69,7 @@ def test_phase2_manual_autofill_and_batch_approve():
         "/api/dispatch-groups",
         json={
             "preset_key": "vip_safe",
+            "target_group_jid": "120363000000000001@g.us",
             "min_sales": 0,
             "daily_limit": 3,
             "approval_mode": "manual",
@@ -122,6 +123,7 @@ def test_phase2_auto_mode_7d_dedupe_and_filter_warning():
         "/api/dispatch-groups",
         json={
             "preset_key": "vip_safe",
+            "target_group_jid": "120363000000000001@g.us",
             "min_sales": 0,
             "daily_limit": 4,
             "approval_mode": "auto",
