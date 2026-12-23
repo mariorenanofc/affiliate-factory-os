@@ -20,6 +20,7 @@ import {
 import type { CreativeJob } from "../types/domain";
 import { mediaUrl } from "../lib/api";
 import { DotMatrixLoader } from "./DotMatrixLoader";
+import { ProductFidelityModal } from "./ProductFidelityModal";
 
 const RemotionPreview = dynamic(
   () => import("./RemotionPreview").then((m) => m.RemotionPreview),
@@ -90,6 +91,8 @@ export function StudioWorkspaceModal({
   const [showSafeZones, setShowSafeZones] = useState<boolean>(false);
   const [studioSubTab, setStudioSubTab] = useState<"publish" | "flow" | "extras">("publish");
   const [videoLoadError, setVideoLoadError] = useState<boolean>(false);
+  const [fidelityModalOpen, setFidelityModalOpen] = useState<boolean>(false);
+  const [fidelityState, setFidelityState] = useState<string>(creative.fidelity_state || "ficha_pendente");
 
   const prodRaw = creative.product_title
     .replace(
@@ -608,6 +611,20 @@ export function StudioWorkspaceModal({
                   </div>
                 )}
 
+                <div className="bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs">
+                    <span className="font-extrabold">Fidelidade ao Produto:</span>{" "}
+                    <span className="font-bold text-commerce-orange">{fidelityState}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setFidelityModalOpen(true)}
+                    className="px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold cursor-pointer"
+                  >
+                    Ficha, Prompt &amp; Auditoria
+                  </button>
+                </div>
+
                 {onSendLocalMp4ToShopee && (
                   <div className="bg-orange-50/70 dark:bg-orange-950/25 border border-commerce-orange/30 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2.5">
                     <div className="text-xs">
@@ -843,6 +860,17 @@ export function StudioWorkspaceModal({
           </div>
         </div>
       </div>
+      {fidelityModalOpen && (
+        <ProductFidelityModal
+          productId={creative.product_id}
+          creativeJobId={creative.id}
+          productTitle={creative.product_title}
+          productImageUrl={creative.product_image_url}
+          initialFidelityState={fidelityState}
+          onClose={() => setFidelityModalOpen(false)}
+          onStateChanged={(st) => setFidelityState(st)}
+        />
+      )}
     </div>
   );
 }

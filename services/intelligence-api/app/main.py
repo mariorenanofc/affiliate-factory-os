@@ -2075,10 +2075,24 @@ def review_video_draft_endpoint(request: Request, job_id: int, payload: Dict[str
     if action not in ("approve", "reject"):
         raise HTTPException(status_code=400, detail="Informe action: 'approve' ou 'reject'.")
     conn = get_conn()
-    row = conn.execute("SELECT id, status, draft_checklist_json FROM creative_jobs WHERE id = ?", (job_id,)).fetchone()
+    row = conn.execute(
+        "SELECT id, status, draft_checklist_json, fidelity_state, fidelity_audit_required FROM creative_jobs WHERE id = ?",
+        (job_id,),
+    ).fetchone()
     if not row:
         conn.close()
         raise HTTPException(status_code=404, detail="Rascunho não encontrado.")
+    job_dict = row_to_dict(row) or {}
+    f_state = str(job_dict.get("fidelity_state") or "ficha_pendente")
+    f_req = int(job_dict.get("fidelity_audit_required") or 0)
+    if action == "approve" and (
+        f_req == 1 or f_state in ("ficha_bloqueada", "gerado_aguardando_auditoria", "reprovado_fidelidade", "prompt_validado")
+    ) and f_state != "aprovado_para_rascunho":
+        conn.close()
+        raise HTTPException(
+            status_code=409,
+            detail=f"Bloqueado por fidelidade ({f_state}): conclua a auditoria visual lado a lado e aprove antes de enviar para rascunho.",
+        )
     new_status = "ready" if action == "approve" else "rejected"
     conn.execute("UPDATE creative_jobs SET status = ? WHERE id = ?", (new_status, job_id))
     conn.commit()
@@ -4050,6 +4064,16 @@ async def attach_base_video_endpoint(
         conn.close()
         raise HTTPException(status_code=404, detail="Pacote de vídeo não encontrado.")
     job = row_to_dict(row) or {}
+    f_state = str(job.get("fidelity_state") or "ficha_pendente")
+    f_req = int(job.get("fidelity_audit_required") or 0)
+    if (
+        f_req == 1 or f_state in ("ficha_bloqueada", "gerado_aguardando_auditoria", "reprovado_fidelidade", "prompt_validado")
+    ) and f_state != "aprovado_para_rascunho":
+        conn.close()
+        raise HTTPException(
+            status_code=409,
+            detail=f"Bloqueado por fidelidade ({f_state}): audite os frames lado a lado e aprove o criativo antes de anexar/publicar.",
+        )
     conn.close()
 
     uploads_dir = MEDIA_DIR / "uploads"
@@ -4408,6 +4432,220 @@ def _record_metric_snapshot(
         """,
         (job_id, int(views_count), int(sales_count), delta_v, delta_s, utc_now_iso()),
     )
+
+
+@app.get("/api/products/{product_id}/identity-profile")
+def get_product_identity_profile_endpoint(request: Request, product_id: int) -> Dict[str, Any]:
+    _verify_admin_access(request)
+    from app.services.product_fidelity_service import serialize_identity_profile
+
+    conn = get_conn()
+    try:
+        prod = conn.execute("SELECT * FROM products WHERE id = ?", (product_id,)).fetchone()
+        if not prod:
+            raise HTTPException(status_code=404, detail="Produto não encontrado.")
+        row = conn.execute(
+            "SELECT * FROM product_identity_profiles WHERE product_id = ? ORDER BY version DESC, id DESC LIMIT 1",
+            (product_id,),
+        ).fetchone()
+        return {
+            "product": row_to_dict(prod),
+            "profile": serialize_identity_profile(row) if row else None,
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/api/products/{product_id}/identity-profile")
+def save_product_identity_profile_endpoint(
+    request: Request,
+    product_id: int,
+    payload: Dict[str, Any],
+) -> Dict[str, Any]:
+    _verify_admin_access(request)
+    from app.services.product_fidelity_service import save_identity_profile
+
+    conn = get_conn()
+    try:
+        prod = conn.execute("SELECT id FROM products WHERE id = ?", (product_id,)).fetchone()
+        if not prod:
+            raise HTTPException(status_code=404, detail="Produto não encontrado.")
+        profile = save_identity_profile(conn, product_id, payload)
+        return {"ok": profile["validation_status"] == "approved", "profile": profile}
+    finally:
+        conn.close()
+
+
+@app.post("/api/products/{product_id}/compile-prompt")
+def compile_product_prompt_endpoint(
+    request: Request,
+    product_id: int,
+    payload: Dict[str, Any],
+) -> Dict[str, Any]:
+    _verify_admin_access(request)
+    from app.services.product_fidelity_service import (
+        compile_controlled_prompt,
+        serialize_identity_profile,
+    )
+
+    conn = get_conn()
+    try:
+        prod_row = conn.execute("SELECT * FROM products WHERE id = ?", (product_id,)).fetchone()
+        if not prod_row:
+            raise HTTPException(status_code=404, detail="Produto não encontrado.")
+        product = row_to_dict(prod_row) or {}
+        prof_row = conn.execute(
+            "SELECT * FROM product_identity_profiles WHERE product_id = ? ORDER BY version DESC, id DESC LIMIT 1",
+            (product_id,),
+        ).fetchone()
+        if not prof_row:
+            raise HTTPException(
+                status_code=409,
+                detail="Ficha de identidade visual pendente: preencha e valide a ficha física do produto antes de gerar o prompt.",
+            )
+        profile = serialize_identity_profile(prof_row)
+        compiled = compile_controlled_prompt(
+            profile,
+            scene_action=str(payload.get("scene_action") or ""),
+            scene_environment=str(payload.get("scene_environment") or "natural home light on clean countertop"),
+            camera_motion=str(payload.get("camera_motion") or "static or slow gentle push-in, frontal angle matching reference"),
+            narration_text=str(payload.get("narration_text") or ""),
+            caption_text=str(payload.get("caption_text") or ""),
+            product=product,
+        )
+        creative_id = int(payload.get("creative_job_id") or 0)
+        if creative_id:
+            conn.execute(
+                """
+                UPDATE creative_jobs
+                SET fidelity_state = ?, identity_profile_id = ?, compiled_prompt_json = ?, fidelity_audit_required = 1
+                WHERE id = ?
+                """,
+                (
+                    compiled["fidelity_state"],
+                    profile["id"],
+                    json.dumps(compiled, ensure_ascii=False),
+                    creative_id,
+                ),
+            )
+            conn.commit()
+        if not compiled["ok"]:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "Prompt bloqueado pelas travas de fidelidade.",
+                    "reasons": compiled["reasons"],
+                    "fidelity_state": compiled["fidelity_state"],
+                },
+            )
+        return compiled
+    finally:
+        conn.close()
+
+
+@app.get("/api/creatives/{job_id}/fidelity-audit")
+def get_creative_fidelity_audit_endpoint(request: Request, job_id: int) -> Dict[str, Any]:
+    _verify_admin_access(request)
+    from app.services.product_fidelity_service import (
+        build_audit_checklist,
+        serialize_identity_profile,
+    )
+
+    conn = get_conn()
+    try:
+        job_row = conn.execute("SELECT * FROM creative_jobs WHERE id = ?", (job_id,)).fetchone()
+        if not job_row:
+            raise HTTPException(status_code=404, detail="Criativo não encontrado.")
+        job = row_to_dict(job_row) or {}
+        prod_row = conn.execute("SELECT * FROM products WHERE id = ?", (job.get("product_id"),)).fetchone()
+        prof_row = conn.execute(
+            "SELECT * FROM product_identity_profiles WHERE product_id = ? ORDER BY version DESC, id DESC LIMIT 1",
+            (job.get("product_id"),),
+        ).fetchone()
+        profile = serialize_identity_profile(prof_row) if prof_row else None
+        audits = conn.execute(
+            "SELECT * FROM creative_fidelity_audits WHERE creative_job_id = ? ORDER BY id DESC LIMIT 10",
+            (job_id,),
+        ).fetchall()
+        checklist = build_audit_checklist(profile) if profile else []
+        return {
+            "job": job,
+            "product": row_to_dict(prod_row),
+            "profile": profile,
+            "checklist_template": checklist,
+            "audits": [row_to_dict(a) for a in audits if a is not None],
+        }
+    finally:
+        conn.close()
+
+
+@app.post("/api/creatives/{job_id}/fidelity-audit/mark-generated")
+def mark_creative_generated_for_audit(request: Request, job_id: int) -> Dict[str, Any]:
+    _verify_admin_access(request)
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT id FROM creative_jobs WHERE id = ?", (job_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Criativo não encontrado.")
+        conn.execute(
+            "UPDATE creative_jobs SET fidelity_state = 'gerado_aguardando_auditoria', fidelity_audit_required = 1 WHERE id = ?",
+            (job_id,),
+        )
+        conn.commit()
+        return {"ok": True, "job_id": job_id, "fidelity_state": "gerado_aguardando_auditoria"}
+    finally:
+        conn.close()
+
+
+@app.post("/api/creatives/{job_id}/fidelity-audit/extract-frames")
+def extract_creative_audit_frames_endpoint(
+    request: Request,
+    job_id: int,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+) -> Dict[str, Any]:
+    _verify_admin_access(request)
+    from app.services.product_fidelity_service import extract_audit_frames_from_video
+
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT * FROM creative_jobs WHERE id = ?", (job_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Criativo não encontrado.")
+        job = row_to_dict(row) or {}
+        raw_path = str((payload or {}).get("video_path") or job.get("video_url") or "").strip()
+        if raw_path.startswith("/media/"):
+            vpath = MEDIA_DIR / raw_path.replace("/media/", "", 1)
+        else:
+            vpath = Path(raw_path)
+        frames = extract_audit_frames_from_video(vpath, job_id)
+        return {"ok": True, "job_id": job_id, "frames": frames}
+    finally:
+        conn.close()
+
+
+@app.post("/api/creatives/{job_id}/fidelity-audit/submit")
+def submit_creative_fidelity_audit_endpoint(
+    request: Request,
+    job_id: int,
+    payload: Dict[str, Any],
+) -> Dict[str, Any]:
+    _verify_admin_access(request)
+    from app.services.product_fidelity_service import evaluate_fidelity_audit_submission
+
+    conn = get_conn()
+    try:
+        return evaluate_fidelity_audit_submission(
+            conn,
+            job_id=job_id,
+            checklist=payload.get("checklist") if isinstance(payload.get("checklist"), list) else [],
+            failure_types=payload.get("failure_types") if isinstance(payload.get("failure_types"), list) else [],
+            reviewer=str(payload.get("reviewer") or ""),
+            notes=str(payload.get("notes") or ""),
+        )
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    finally:
+        conn.close()
 
 
 @app.patch("/api/creatives/{job_id}/metrics")

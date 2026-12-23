@@ -185,6 +185,8 @@ export interface CreativeJob {
   duration_sec: number;
   compliance_audit_json: ComplianceAudit;
   status: string;
+  fidelity_state?: string;
+  fidelity_audit_required?: number;
   views_count?: number;
   sales_count?: number;
   created_at: string;

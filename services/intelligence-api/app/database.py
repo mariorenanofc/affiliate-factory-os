@@ -591,6 +591,58 @@ def init_db() -> None:
             message TEXT NOT NULL,
             created_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS product_identity_profiles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id INTEGER NOT NULL,
+            variant_label TEXT NOT NULL DEFAULT '',
+            platform TEXT NOT NULL DEFAULT 'shopee',
+            product_url TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT '',
+            product_type TEXT NOT NULL DEFAULT '',
+            overall_shape TEXT NOT NULL DEFAULT '',
+            proportions TEXT NOT NULL DEFAULT '',
+            colors_by_part_json TEXT NOT NULL DEFAULT '{}',
+            material_finish TEXT NOT NULL DEFAULT '',
+            visible_units_count INTEGER NOT NULL DEFAULT 1,
+            visible_parts_json TEXT NOT NULL DEFAULT '[]',
+            controls_and_accessories_json TEXT NOT NULL DEFAULT '[]',
+            visible_text_markings TEXT NOT NULL DEFAULT '',
+            non_product_scene_items_json TEXT NOT NULL DEFAULT '[]',
+            promised_accessories_json TEXT NOT NULL DEFAULT '[]',
+            excluded_accessories_json TEXT NOT NULL DEFAULT '[]',
+            forbidden_substitutions_json TEXT NOT NULL DEFAULT '[]',
+            allowed_movements_json TEXT NOT NULL DEFAULT '[]',
+            unknown_details_json TEXT NOT NULL DEFAULT '[]',
+            reference_images_json TEXT NOT NULL DEFAULT '[]',
+            primary_image_url TEXT NOT NULL DEFAULT '',
+            confidence TEXT NOT NULL DEFAULT 'low',
+            human_review_pending_json TEXT NOT NULL DEFAULT '[]',
+            conflict_flags_json TEXT NOT NULL DEFAULT '[]',
+            validation_status TEXT NOT NULL DEFAULT 'pending',
+            validation_block_reasons_json TEXT NOT NULL DEFAULT '[]',
+            version INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS creative_fidelity_audits (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            creative_job_id INTEGER NOT NULL,
+            product_id INTEGER NOT NULL,
+            identity_profile_id INTEGER NOT NULL,
+            identity_version INTEGER NOT NULL DEFAULT 1,
+            compiled_prompt TEXT NOT NULL DEFAULT '',
+            reference_images_json TEXT NOT NULL DEFAULT '[]',
+            extracted_frames_json TEXT NOT NULL DEFAULT '[]',
+            checklist_json TEXT NOT NULL DEFAULT '[]',
+            failure_types_json TEXT NOT NULL DEFAULT '[]',
+            result TEXT NOT NULL DEFAULT 'pending',
+            reviewer TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            audited_at TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
         """
     )
 
@@ -600,6 +652,10 @@ def init_db() -> None:
         "sales_count INTEGER DEFAULT 0",
         "published_at TEXT NOT NULL DEFAULT ''",
         "draft_checklist_json TEXT NOT NULL DEFAULT '{}'",
+        "fidelity_state TEXT NOT NULL DEFAULT 'ficha_pendente'",
+        "identity_profile_id INTEGER",
+        "compiled_prompt_json TEXT NOT NULL DEFAULT '{}'",
+        "fidelity_audit_required INTEGER NOT NULL DEFAULT 0",
     ):
         try:
             cur.execute(f"ALTER TABLE creative_jobs ADD COLUMN {col_def}")
