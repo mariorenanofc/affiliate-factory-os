@@ -219,7 +219,7 @@ export function StudioWorkspaceModal({
                     Arquivo MP4 não encontrado no cache do servidor.
                   </p>
                   <p className="text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed">
-                    O plano grátis do Render limpa arquivos temporários ao reiniciar. Use &ldquo;Escolher MP4 -&gt; Rascunho&rdquo; para subir do PC ou veja a prévia interativa.
+                    O arquivo MP4 não está disponível no cache local do servidor. Use &ldquo;Escolher MP4 -&gt; Rascunho&rdquo; para subir do PC ou veja a prévia interativa.
                   </p>
                   <button
                     type="button"
@@ -528,7 +528,7 @@ export function StudioWorkspaceModal({
                             onSendLocalMp4ToShopee(creative.id, queuedFlowClips[0])
                           }
                           className="press-feedback border border-commerce-orange bg-white dark:bg-slate-900 text-commerce-orange px-3.5 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60"
-                          title="Envia o clipe direto do PC para Rascunho na Shopee Vídeo sem usar o Render"
+                          title="Envia o clipe direto do PC para Rascunho na Shopee Vídeo sem usar o servidor da API"
                         >
                           <Smartphone className="w-3.5 h-3.5" />
                           {pushingAdb
@@ -613,7 +613,7 @@ export function StudioWorkspaceModal({
                     <div className="text-xs">
                       <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
                         <Smartphone className="w-4 h-4 text-commerce-orange" />
-                        Enviar MP4 direto do PC para Rascunho Shopee (sem depender do Render)
+                        Enviar MP4 direto do PC para Rascunho Shopee (sem depender do servidor da API)
                       </div>
                       <p className="text-slate-600 dark:text-slate-300 mt-0.5">
                         Selecione um vídeo pronto do seu computador para enviar via AffiliateFactory.exe direto ao celular com a legenda acima.

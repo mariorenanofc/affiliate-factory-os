@@ -198,7 +198,7 @@ export function WhatsAppConnectionModal({
                 </div>
                 <ol className="list-decimal pl-4 space-y-1 text-slate-600 dark:text-slate-300">
                   <li>Subir o serviço <code>services/whatsapp-worker</code> em uma VM sempre ligada (ex.: Oracle Cloud Grátis ou VPS ~US$ 4/mês).</li>
-                  <li>Adicionar <code>WA_WORKER_URL</code> e <code>WA_WORKER_SECRET</code> nas variáveis do Render.</li>
+                  <li>Adicionar <code>WA_WORKER_URL</code> e <code>WA_WORKER_SECRET</code> no <code>.env</code> do servidor da API.</li>
                 </ol>
               </div>
             )}

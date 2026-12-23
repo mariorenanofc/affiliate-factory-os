@@ -288,7 +288,7 @@ export function ScriptPreviewModal({
               disabled={loadingPreview || generatingVideo || !narrationScript.trim()}
               onClick={() => onApproveGenerate(false)}
               className="press-feedback px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
-              title="Salva o roteiro aprovado no Estúdio sem renderizar no Render (ideal para usar com Muse, Google Flow ou MP4 do PC)"
+              title="Salva o roteiro aprovado no Estúdio sem renderizar no servidor (ideal para usar com Muse, Google Flow ou MP4 do PC)"
             >
               <Sparkles className="w-3.5 h-3.5 text-commerce-orange" />
               Salvar Roteiro e Abrir Estúdio (Muse / PC)

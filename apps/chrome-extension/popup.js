@@ -700,7 +700,7 @@ document.addEventListener("DOMContentLoaded", () => {
         waQueueList.appendChild(card);
       });
     } catch {
-      waQueueList.innerHTML = '<div class="box">Erro ao buscar ofertas na API do Render.</div>';
+      waQueueList.innerHTML = '<div class="box">Erro ao buscar ofertas no servidor da API.</div>';
     }
   }
 

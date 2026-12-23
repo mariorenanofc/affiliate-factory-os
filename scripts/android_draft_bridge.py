@@ -3,7 +3,7 @@
 Ponte Local Híbrida (PC + ADB/scrcpy -> Shopee Vídeo Rascunho).
 
 Fluxo seguro:
-1. Busca vídeos prontos ('ready') da API (Render ou local).
+1. Busca vídeos prontos ('ready') do servidor da API (produção ou local).
 2. Baixa o MP4 e envia para /sdcard/Download/AffiliateFactory/ via `adb push` + MediaScanner.
 3. Copia gancho + hashtags para a área de transferência (sincronizada pelo scrcpy).
 4. Lê a árvore de UI real do Android via `uiautomator dump` e guia até "Salvar como Rascunho"
@@ -452,7 +452,7 @@ def run_shopee_draft_flow(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Ponte local ADB -> Rascunho Shopee Vídeo")
-    parser.add_argument("--api", default=DEFAULT_API_BASE, help="URL da API (Render ou http://127.0.0.1:8000)")
+    parser.add_argument("--api", default=DEFAULT_API_BASE, help="URL do servidor da API (https://api.mariorenanofc.com.br ou http://127.0.0.1:8000)")
     parser.add_argument("--job-id", type=int, default=0, help="ID específico do criativo (opcional)")
     parser.add_argument("--local-mp4", default="", help="Caminho local de um .mp4 para enviar sem consultar a API")
     parser.add_argument("--caption", default="", help="Legenda customizada (usada com --local-mp4 ou para sobrescrever)")

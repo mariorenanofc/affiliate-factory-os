@@ -71,5 +71,5 @@ Write-Host "Deploy concluido! URL do Media Worker:" -ForegroundColor Green
 Write-Host "  $Url" -ForegroundColor Yellow
 Write-Host ""
 Write-Host "Proximos 2 passos:" -ForegroundColor Cyan
-Write-Host "  1. No Render (affiliate-factory-api -> Environment): adicione MEDIA_WORKER_URL=$Url e MEDIA_WORKER_SECRET=$WorkerSecret"
+Write-Host "  1. No .env do servidor da API (services/intelligence-api/.env): adicione MEDIA_WORKER_URL=$Url e MEDIA_WORKER_SECRET=$WorkerSecret"
 Write-Host "  2. Na Vercel (Environment Variables): adicione NEXT_MEDIA_WORKER_URL=$Url e faca Redeploy"

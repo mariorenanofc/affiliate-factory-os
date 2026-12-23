@@ -55,7 +55,7 @@ export function extrairMensagemErro(erro: unknown): string {
         !apiEnv || apiEnv.includes("127.0.0.1") || apiEnv.includes("localhost");
       return isLocal
         ? "Não foi possível conectar ao motor local na porta 8000. Verifique se o serviço Python está ativo e clique em Tentar novamente."
-        : "O servidor da API (Render) está acordando ou reiniciando. Aguarde ~15 segundos e clique em Tentar novamente.";
+        : "O servidor da API está iniciando ou indisponível no momento. Clique em Tentar novamente.";
     }
     return erro.message;
   }

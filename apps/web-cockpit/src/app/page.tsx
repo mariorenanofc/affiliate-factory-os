@@ -4524,7 +4524,7 @@ export default function AffiliateGuidedCockpit() {
                       type="password"
                       value={backupTokenInput}
                       onChange={(e) => setBackupTokenInput(e.target.value)}
-                      placeholder="Token de Segurança MCP (obrigatório apenas na nuvem/Render)"
+                      placeholder="Token de Segurança MCP (obrigatório na nuvem)"
                       className="sm:col-span-6 h-10 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3 text-xs font-mono"
                     />
                     <button

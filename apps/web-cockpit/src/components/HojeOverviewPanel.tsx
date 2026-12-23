@@ -230,7 +230,7 @@ export function HojeOverviewPanel({
       {wakingServer && !loadError && (
         <div className="rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50/90 dark:bg-amber-950/30 p-3 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
           <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-          Acordando servidor (Render)... tentando novamente automaticamente.
+          Conectando ao servidor da API... tentando novamente automaticamente.
         </div>
       )}
       {loadError && (

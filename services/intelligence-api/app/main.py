@@ -2778,7 +2778,7 @@ async def whatsapp_worker_action(request: Request, payload: Dict[str, Any]) -> D
     wa_url = str(os.environ.get("WA_WORKER_URL") or "").strip().rstrip("/")
     wa_secret = str(os.environ.get("WA_WORKER_SECRET") or os.environ.get("MEDIA_WORKER_SECRET") or "").strip()
     if not wa_url:
-        raise HTTPException(status_code=503, detail="WA_WORKER_URL não configurada no Render.")
+        raise HTTPException(status_code=503, detail="WA_WORKER_URL não configurada no servidor da API.")
 
     import httpx
 
