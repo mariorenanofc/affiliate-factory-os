@@ -2895,6 +2895,19 @@ async def whatsapp_worker_groups(request: Request) -> Dict[str, Any]:
             "groups": [],
         }
     except Exception as err:
+        raw_hb = str(get_all_settings().get("whatsapp_worker_heartbeat_json") or "{}")
+        try:
+            hb = json.loads(raw_hb)
+        except Exception:
+            hb = {}
+        hb_groups = hb.get("groups") if isinstance(hb, dict) else None
+        if isinstance(hb_groups, list) and hb_groups and str(hb.get("state") or "") == "connected":
+            return {
+                "ok": True,
+                "connected": True,
+                "groups": hb_groups,
+                "data_source": "cache/heartbeat",
+            }
         return {
             "ok": False,
             "connected": False,
