@@ -37,6 +37,7 @@ let socketStarting = false;
 let qrHeartbeatTimer = null;
 let groupsCache = [];
 let groupsCachedAt = 0;
+let refreshGroupsPromise = null;
 
 function safeEqual(a, b) {
   if (!a || !b) return false;
@@ -59,25 +60,33 @@ async function refreshGroupsList(force = false) {
   if (!force && groupsCache.length > 0 && Date.now() - groupsCachedAt < 15000) {
     return groupsCache;
   }
-  try {
-    const myNum = String(sock.user?.id || "").split(":")[0].split("@")[0];
-    const all = await sock.groupFetchAllParticipating();
-    groupsCache = Object.values(all || {}).map((g) => {
-      const parts = Array.isArray(g.participants) ? g.participants : [];
-      const me = parts.find((p) => String(p.id || "").split(":")[0].split("@")[0] === myNum);
-      const isAdmin = Boolean(me && (me.admin === "admin" || me.admin === "superadmin"));
-      return {
-        jid: g.id,
-        subject: g.subject || "",
-        participants: parts.length,
-        is_admin: isAdmin,
-      };
-    });
-    groupsCachedAt = Date.now();
-  } catch (err) {
-    lastError = `Erro ao listar grupos: ${err.message}`;
+  if (refreshGroupsPromise) {
+    return refreshGroupsPromise;
   }
-  return groupsCache;
+  refreshGroupsPromise = (async () => {
+    try {
+      const myNum = String(sock.user?.id || "").split(":")[0].split("@")[0];
+      const all = await sock.groupFetchAllParticipating();
+      groupsCache = Object.values(all || {}).map((g) => {
+        const parts = Array.isArray(g.participants) ? g.participants : [];
+        const me = parts.find((p) => String(p.id || "").split(":")[0].split("@")[0] === myNum);
+        const isAdmin = Boolean(me && (me.admin === "admin" || me.admin === "superadmin"));
+        return {
+          jid: g.id,
+          subject: g.subject || "",
+          participants: parts.length,
+          is_admin: isAdmin,
+        };
+      });
+      groupsCachedAt = Date.now();
+    } catch (err) {
+      lastError = `Erro ao listar grupos: ${err.message}`;
+    } finally {
+      refreshGroupsPromise = null;
+    }
+    return groupsCache;
+  })();
+  return refreshGroupsPromise;
 }
 
 async function findTargetGroupJid(targetGroupName) {
@@ -169,8 +178,17 @@ async function processDueQueueOnce() {
     const targetName = dueItem.target_group || "Achadinhos & Ofertas VIP";
     let groupJid = null;
     if (targetJidRaw && targetJidRaw.endsWith("@g.us")) {
-      const freshGroups = await refreshGroupsList(false);
-      const found = freshGroups.find((g) => g.jid === targetJidRaw);
+      let freshGroups = await refreshGroupsList(false);
+      let found = freshGroups.find((g) => g.jid === targetJidRaw);
+      if (!found) {
+        freshGroups = await refreshGroupsList(true);
+        found = freshGroups.find((g) => g.jid === targetJidRaw);
+      }
+      if (!freshGroups.length) {
+        lastError = "Lista de grupos ainda carregando; aguardando próximo ciclo.";
+        console.warn(`[whatsapp-worker] ${lastError}`);
+        return;
+      }
       if (!found) {
         const msg = `Grupo alvo (${targetJidRaw}) não encontrado na conta conectada ou o número saiu do grupo.`;
         lastError = msg;
