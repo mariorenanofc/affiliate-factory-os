@@ -230,20 +230,66 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
             }
 
         if tool_name == "search_hot_offers":
+            from app.services.dispatch_groups_service import (
+                DEFAULT_DEDUPE_DAYS,
+                NICHE_EXPAND_KEYWORDS,
+                collect_recent_presented_or_published,
+                is_offer_repeated,
+            )
+
             kw = str(args.get("keyword") or "organizador")
             max_p = float(args.get("max_price") or 100.0)
+            conn_hot = get_conn()
+            seen_14d = collect_recent_presented_or_published(conn_hot, target_group="", dedupe_days=DEFAULT_DEDUPE_DAYS)
+            conn_hot.close()
+
             offers = await fetch_shopee_affiliate_offers(
                 cfg.get("shopee_app_id", ""),
                 cfg.get("shopee_app_secret", ""),
                 keyword=kw,
-                limit=8,
+                limit=12,
             )
-            filtered = [o for o in offers if float(o.get("price") or 0.0) <= max_p]
+            fresh_offers: List[Dict[str, Any]] = []
+            repeated_offers: List[Dict[str, Any]] = []
+            seen_batch: set[str] = set()
+
+            def _collect_hot(batch: List[Dict[str, Any]]) -> None:
+                for o in batch:
+                    if float(o.get("price") or 0.0) > max_p:
+                        continue
+                    url_k = str(o.get("affiliate_url") or o.get("product_url") or o.get("title") or "").strip().lower()
+                    if url_k in seen_batch:
+                        continue
+                    seen_batch.add(url_k)
+                    item = dict(o)
+                    if is_offer_repeated(item, seen_14d):
+                        item["is_repeated_14d"] = True
+                        repeated_offers.append(item)
+                    else:
+                        item["is_repeated_14d"] = False
+                        fresh_offers.append(item)
+
+            _collect_hot(offers)
+            if len(fresh_offers) < 4:
+                for exp_kw in NICHE_EXPAND_KEYWORDS:
+                    if exp_kw.lower() == kw.strip().lower():
+                        continue
+                    extra = await fetch_shopee_affiliate_offers(
+                        cfg.get("shopee_app_id", ""),
+                        cfg.get("shopee_app_secret", ""),
+                        keyword=exp_kw,
+                        limit=10,
+                    )
+                    _collect_hot(extra)
+                    if len(fresh_offers) >= 8:
+                        break
+
+            result_offers = fresh_offers[:10] if fresh_offers else repeated_offers[:8]
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
-                    "content": [{"type": "text", "text": json.dumps(filtered, ensure_ascii=False)}]
+                    "content": [{"type": "text", "text": json.dumps(result_offers, ensure_ascii=False)}]
                 },
             }
 

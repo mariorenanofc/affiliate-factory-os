@@ -483,6 +483,126 @@ def test_task9_whatsapp_queue_never_auto_marked_sent_without_delivery_ack():
     assert "BAE5123456789" in json.dumps(ok_ms.json()["item"].get("audit_log") or ok_ms.json()["item"].get("audit_log_json"))
 
 
+def test_task10_14_day_anti_repetition_excludes_by_id_and_normalized_url():
+    reset_db()
+    from datetime import datetime, timedelta, timezone
+    from app.services.dispatch_groups_service import collect_group_candidates, format_breakdown_summary
+    import app.services.offers_catalog as cat_mod
+
+    now = datetime.now(timezone.utc)
+    ten_days_ago = (now - timedelta(days=10)).isoformat()
+    twenty_days_ago = (now - timedelta(days=20)).isoformat()
+
+    conn = db_mod.get_conn()
+    conn.execute("DELETE FROM scheduled_dispatches")
+    conn.execute("DELETE FROM catalog_offers")
+    conn.execute(
+        """
+        INSERT INTO scheduled_dispatches (
+            profile_id, channel, target_group, target_group_jid, payload_text, media_url,
+            scheduled_for, sent_at, status, created_at
+        ) VALUES
+        (1, 'whatsapp_queue', 'Achadinhos & Ofertas VIP#001', '120363000000000001@g.us',
+         'Kit Protelim 👉 https://shopee.com.br/Kit-Protelim-i.11111.999888777?utm_source=old', 'https://img.com/1.jpg',
+         ?, ?, 'sent', ?),
+        (1, 'whatsapp_queue', 'Achadinhos & Ofertas VIP#001', '120363000000000001@g.us',
+         'Sifao Astra 👉 https://s.shopee.com.br/sifao123?uls_trackid=abc', 'https://img.com/2.jpg',
+         ?, ?, 'pending_approval', ?),
+        (1, 'whatsapp_queue', 'Achadinhos & Ofertas VIP#001', '120363000000000001@g.us',
+         'Item Antigo 20d 👉 https://s.shopee.com.br/antigo20d', 'https://img.com/3.jpg',
+         ?, ?, 'sent', ?)
+        """,
+        (
+            ten_days_ago, ten_days_ago, ten_days_ago,
+            ten_days_ago, "", ten_days_ago,
+            twenty_days_ago, twenty_days_ago, twenty_days_ago,
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    cat_mod._upsert_catalog_offers(
+        [
+            {
+                "id": "999888777",
+                "title": "Titulo Diferente Kit Protelim",
+                "image": "https://img.com/1.jpg",
+                "price": "R$ 49,90",
+                "priceValue": 49.90,
+                "priceFrom": 79.90,
+                "discountPct": 38,
+                "category": "home",
+                "seller": "shopee",
+                "link": "https://s.shopee.com.br/outro-shortlink",
+                "isTrending": True,
+                "commissionRate": 14.0,
+                "salesCount": 120,
+            },
+            {
+                "id": "sp_sifao",
+                "title": "Sifao Novo",
+                "image": "https://img.com/2.jpg",
+                "price": "R$ 29,90",
+                "priceValue": 29.90,
+                "priceFrom": 49.90,
+                "discountPct": 40,
+                "category": "home",
+                "seller": "shopee",
+                "link": "https://s.shopee.com.br/sifao123?uls_trackid=xyz",
+                "isTrending": True,
+                "commissionRate": 14.0,
+                "salesCount": 90,
+            },
+            {
+                "id": "sp_antigo",
+                "title": "Item Antigo 20d",
+                "image": "https://img.com/3.jpg",
+                "price": "R$ 39,90",
+                "priceValue": 39.90,
+                "priceFrom": 59.90,
+                "discountPct": 33,
+                "category": "home",
+                "seller": "shopee",
+                "link": "https://s.shopee.com.br/antigo20d",
+                "isTrending": True,
+                "commissionRate": 14.0,
+                "salesCount": 80,
+            },
+        ]
+    )
+
+    grp = {
+        "id": 1,
+        "target_group": "Achadinhos & Ofertas VIP#001",
+        "dedupe_days": 7,
+        "min_discount_pct": 15,
+        "price_min": 15,
+        "price_max": 120,
+        "min_sales": 50,
+        "keywords_required": [],
+        "keywords_blocked": [],
+        "stores": ["shopee"],
+    }
+    conn = db_mod.get_conn()
+    cands, breakdown = collect_group_candidates(conn, grp)
+    assert len(cands) == 1
+    assert cands[0]["title"] == "Item Antigo 20d"
+    assert breakdown["repeated_14d"] == 2
+    assert breakdown["dedupe"] == 2
+    assert "14 dias" in format_breakdown_summary(breakdown, grp)
+
+    # Último recurso quando só existem repetidos na janela
+    conn.execute("DELETE FROM catalog_offers WHERE external_id = 'sp_antigo'")
+    conn.commit()
+    cands_none, _ = collect_group_candidates(conn, grp)
+    assert cands_none == []
+    cands_fb, bd_fb = collect_group_candidates(conn, grp, allow_repeated_fallback=True)
+    assert len(cands_fb) == 2
+    assert all(c["is_repeated_14d"] is True for c in cands_fb)
+    assert bd_fb["repeated_fallback_used"] == 2
+    conn.close()
+
+
 if __name__ == "__main__":
     test_item8_agent_bridge_flow_and_auth()
     test_item1_register_published_seed_and_7d_dedupe()
@@ -495,4 +615,5 @@ if __name__ == "__main__":
     test_task8_dispatch_group_jid_required_and_worker_groups()
     test_task9_autofill_syncs_discounted_catalog_and_explains_breakdown()
     test_task9_whatsapp_queue_never_auto_marked_sent_without_delivery_ack()
+    test_task10_14_day_anti_repetition_excludes_by_id_and_normalized_url()
     print("ALL 21/12 PENDENCIAS TESTS PASSED!")

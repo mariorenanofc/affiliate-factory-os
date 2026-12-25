@@ -5,6 +5,7 @@ import random
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
+from urllib.parse import urlsplit
 
 from app.database import row_to_dict
 from app.services.scheduler_service import (
@@ -57,7 +58,7 @@ DISPATCH_PRESETS: Dict[str, Dict[str, Any]] = {
         "min_interval_minutes": 45,
         "approval_mode": "manual",
         "queue_ttl_hours": 12,
-        "dedupe_days": 7,
+        "dedupe_days": 14,
         "template": DEFAULT_DISPATCH_TEMPLATE,
     },
     "vip_growth": {
@@ -78,10 +79,21 @@ DISPATCH_PRESETS: Dict[str, Dict[str, Any]] = {
         "min_interval_minutes": 35,
         "approval_mode": "manual",
         "queue_ttl_hours": 12,
-        "dedupe_days": 7,
+        "dedupe_days": 14,
         "template": DEFAULT_DISPATCH_TEMPLATE,
     },
 }
+
+DEFAULT_DEDUPE_DAYS = 14
+NICHE_EXPAND_KEYWORDS: Tuple[str, ...] = (
+    "casa",
+    "cozinha",
+    "utilidades",
+    "ferramentas",
+    "limpeza",
+    "organizador",
+    "achadinhos",
+)
 
 
 def validate_template(template: str) -> str:
@@ -311,35 +323,141 @@ def _parse_hhmm(hhmm: str, default_h: int, default_m: int) -> Tuple[int, int]:
         return default_h, default_m
 
 
-def _collect_group_dedupe(conn: Any, target_group: str, dedupe_days: int) -> Tuple[Set[int], Set[str]]:
+def extract_shopee_item_id(value: Any) -> str:
+    """Extrai o item_id numérico da Shopee a partir de ID, external_id ou URL (sem usar título)."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    m = re.search(r"i\.(\d+)\.(\d+)", raw)
+    if m:
+        return m.group(2)
+    m2 = re.search(r"/product/\d+/(\d+)", raw)
+    if m2:
+        return m2.group(1)
+    m3 = re.fullmatch(r"(?:shopee_)?(\d{6,})", raw)
+    if m3:
+        return m3.group(1)
+    return ""
+
+
+def normalize_product_url(url: Any) -> str:
+    """Normaliza URL de produto removendo query/fragmento e pontuação final para dedupe confiável."""
+    raw = str(url or "").strip().rstrip(".,);!")
+    if not raw or not raw.lower().startswith(("http://", "https://")):
+        return ""
+    try:
+        parts = urlsplit(raw)
+        host = (parts.netloc or "").lower()
+        path = (parts.path or "").rstrip("/")
+        if not host:
+            return ""
+        return f"{host}{path}"
+    except Exception:
+        return raw.lower().rstrip("/")
+
+
+def collect_recent_presented_or_published(
+    conn: Any, target_group: str = "", dedupe_days: int = DEFAULT_DEDUPE_DAYS
+) -> Dict[str, Set[Any]]:
+    """Coleta product_ids, item_ids Shopee e URLs normalizadas de ofertas publicadas ou apresentadas na janela."""
     cutoff = now_utc() - timedelta(days=max(1, dedupe_days))
     tg_clean = str(target_group or "").strip().lower()
     rows = conn.execute(
         """
-        SELECT product_id, payload_text, status, sent_at, target_group
+        SELECT product_id, payload_text, status, sent_at, created_at, target_group
         FROM scheduled_dispatches
         WHERE status IN ('sent', 'pending', 'pending_approval', 'sending')
         """
     ).fetchall()
     seen_pids: Set[int] = set()
+    seen_item_ids: Set[str] = set()
     seen_urls: Set[str] = set()
+    raw_urls: Set[str] = set()
     for r in rows:
         row_tg = str(r["target_group"] or "").strip().lower()
-        if tg_clean and row_tg:
-            if row_tg != tg_clean and tg_clean not in row_tg and row_tg not in tg_clean:
+        if tg_clean:
+            if row_tg:
+                if row_tg != tg_clean and tg_clean not in row_tg and row_tg not in tg_clean:
+                    continue
+            else:
                 continue
-        elif tg_clean and not row_tg:
-            continue
         st = str(r["status"] or "")
         if st == "sent":
-            sa = str(r["sent_at"] or "")
+            sa = str(r["sent_at"] or r["created_at"] or "")
             if not sa or parse_iso_utc(sa) < cutoff:
                 continue
+        elif st in ("pending", "pending_approval", "sending"):
+            ca = str(r["created_at"] or "")
+            if ca and parse_iso_utc(ca) < cutoff:
+                # Itens ativos ainda na fila continuam bloqueando repetição
+                pass
         if r["product_id"]:
             seen_pids.add(int(r["product_id"]))
         for u in re.findall(r"https?://[^\s]+", str(r["payload_text"] or "")):
-            seen_urls.add(u.rstrip(".,);!").lower())
-    return seen_pids, seen_urls
+            clean_u = u.rstrip(".,);!").lower()
+            raw_urls.add(clean_u)
+            norm = normalize_product_url(clean_u)
+            if norm:
+                seen_urls.add(norm)
+            iid = extract_shopee_item_id(clean_u)
+            if iid:
+                seen_item_ids.add(iid)
+
+    if seen_pids:
+        placeholders = ",".join("?" for _ in seen_pids)
+        prod_rows = conn.execute(
+            f"SELECT id, affiliate_url, original_url FROM products WHERE id IN ({placeholders})",
+            tuple(seen_pids),
+        ).fetchall()
+        for pr in prod_rows:
+            for col in ("affiliate_url", "original_url"):
+                u_val = str(pr[col] or "").strip()
+                if not u_val:
+                    continue
+                raw_urls.add(u_val.lower())
+                norm = normalize_product_url(u_val)
+                if norm:
+                    seen_urls.add(norm)
+                iid = extract_shopee_item_id(u_val)
+                if iid:
+                    seen_item_ids.add(iid)
+
+    return {
+        "product_ids": seen_pids,
+        "shopee_item_ids": seen_item_ids,
+        "normalized_urls": seen_urls,
+        "raw_urls": raw_urls,
+    }
+
+
+def is_offer_repeated(item: Dict[str, Any], seen: Dict[str, Set[Any]]) -> bool:
+    """Verifica repetição por product_id, item_id Shopee ou URL normalizada (nunca só por título)."""
+    for key in ("_pid", "productId", "product_id"):
+        val = item.get(key)
+        if val is not None and str(val).isdigit() and int(val) in seen["product_ids"]:
+            return True
+    for key in ("item_id", "external_id", "id"):
+        iid = extract_shopee_item_id(item.get(key))
+        if iid and iid in seen["shopee_item_ids"]:
+            return True
+    for key in ("affiliate_url", "link", "product_url", "original_url"):
+        u_val = str(item.get(key) or "").strip()
+        if not u_val:
+            continue
+        if u_val.lower() in seen["raw_urls"]:
+            return True
+        norm = normalize_product_url(u_val)
+        if norm and norm in seen["normalized_urls"]:
+            return True
+        iid = extract_shopee_item_id(u_val)
+        if iid and iid in seen["shopee_item_ids"]:
+            return True
+    return False
+
+
+def _collect_group_dedupe(conn: Any, target_group: str, dedupe_days: int) -> Tuple[Set[int], Set[str]]:
+    seen = collect_recent_presented_or_published(conn, target_group, dedupe_days)
+    return seen["product_ids"], seen["raw_urls"]
 
 
 def _score_candidate(item: Dict[str, Any]) -> float:
@@ -397,7 +515,7 @@ def format_breakdown_summary(breakdown: Dict[str, int], group: Dict[str, Any]) -
     if breakdown.get("sales_too_low"):
         parts.append(f"{breakdown['sales_too_low']} abaixo de {int(group.get('min_sales') or 0)} vendas")
     if breakdown.get("dedupe"):
-        parts.append(f"{breakdown['dedupe']} já enviadas/na fila (dedupe)")
+        parts.append(f"{breakdown['dedupe']} já publicadas/apresentadas nos últimos 14 dias (repetição)")
     if breakdown.get("missing_media_or_link"):
         parts.append(f"{breakdown['missing_media_or_link']} sem foto ou link")
     if breakdown.get("blocked_keyword"):
@@ -413,9 +531,15 @@ def format_breakdown_summary(breakdown: Dict[str, int], group: Dict[str, Any]) -
     )
 
 
-def collect_group_candidates(conn: Any, group: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
+def collect_group_candidates(
+    conn: Any,
+    group: Dict[str, Any],
+    *,
+    allow_repeated_fallback: bool = False,
+) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
     """Coleta candidatas elegíveis (products + catalog_offers) e contabiliza motivos de descarte."""
-    seen_pids, seen_urls = _collect_group_dedupe(conn, group["target_group"], int(group.get("dedupe_days") or 7))
+    eff_days = max(DEFAULT_DEDUPE_DAYS, int(group.get("dedupe_days") or DEFAULT_DEDUPE_DAYS))
+    seen = collect_recent_presented_or_published(conn, group["target_group"], eff_days)
 
     raw_candidates: List[Dict[str, Any]] = []
     prod_cnt = 0
@@ -432,7 +556,7 @@ def collect_group_candidates(conn: Any, group: Dict[str, Any]) -> Tuple[List[Dic
 
     for r in conn.execute(
         """
-        SELECT id, seller as store_key, title, price, price_from as original_price, discount_pct,
+        SELECT id, external_id, seller as store_key, title, price, price_from as original_price, discount_pct,
                commission_rate, sales_count, product_url as affiliate_url, image_url
         FROM catalog_offers
         ORDER BY discount_pct DESC, updated_at DESC, id DESC LIMIT 200
@@ -451,6 +575,8 @@ def collect_group_candidates(conn: Any, group: Dict[str, Any]) -> Tuple[List[Dic
         "catalog_offers_count": cat_cnt,
         "missing_media_or_link": 0,
         "dedupe": 0,
+        "repeated_14d": 0,
+        "repeated_fallback_used": 0,
         "store_mismatch": 0,
         "price_out_of_range": 0,
         "discount_too_low": 0,
@@ -461,24 +587,40 @@ def collect_group_candidates(conn: Any, group: Dict[str, Any]) -> Tuple[List[Dic
     }
 
     eligible: List[Dict[str, Any]] = []
-    seen_batch_urls: Set[str] = set()
+    repeated_eligible: List[Dict[str, Any]] = []
+    seen_batch_keys: Set[str] = set()
     for c in raw_candidates:
         link = str(c.get("affiliate_url") or "").strip()
         img = str(c.get("image_url") or "").strip()
         if not link or not img:
             breakdown["missing_media_or_link"] += 1
             continue
-        low_link = link.lower()
-        if (c.get("_pid") and c["_pid"] in seen_pids) or low_link in seen_urls or low_link in seen_batch_urls:
+        batch_key = extract_shopee_item_id(c.get("external_id") or link) or normalize_product_url(link) or link.lower()
+        if batch_key in seen_batch_keys:
             breakdown["dedupe"] += 1
+            breakdown["repeated_14d"] += 1
             continue
         ok, reason = offer_matches_group(c, group)
         if not ok:
             _classify_rejection(reason, breakdown)
             continue
-        seen_batch_urls.add(low_link)
+        if is_offer_repeated(c, seen):
+            breakdown["dedupe"] += 1
+            breakdown["repeated_14d"] += 1
+            c_copy = dict(c)
+            c_copy["is_repeated_14d"] = True
+            repeated_eligible.append(c_copy)
+            seen_batch_keys.add(batch_key)
+            continue
+        seen_batch_keys.add(batch_key)
+        c["is_repeated_14d"] = False
         eligible.append(c)
         breakdown["passed"] += 1
+
+    if not eligible and allow_repeated_fallback and repeated_eligible:
+        eligible = repeated_eligible
+        breakdown["repeated_fallback_used"] = len(eligible)
+        breakdown["passed"] = len(eligible)
 
     return _interleave_by_store(eligible), breakdown
 

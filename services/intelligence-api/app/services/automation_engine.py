@@ -350,6 +350,7 @@ async def run_scheduler_tick() -> None:
     try:
         from app.database import get_all_settings, update_settings
         from app.services.dispatch_groups_service import (
+            NICHE_EXPAND_KEYWORDS,
             auto_fill_all_dispatch_groups,
             build_daily_automation_summary,
         )
@@ -361,6 +362,9 @@ async def run_scheduler_tick() -> None:
             c_fill = get_conn()
             sync_info = await ensure_fresh_catalog_offers(c_fill)
             fill_res = auto_fill_all_dispatch_groups(c_fill, sync_error=str(sync_info.get("error") or ""))
+            if fill_res.get("warnings") and int(fill_res.get("total_enqueued") or 0) == 0:
+                sync_info = await ensure_fresh_catalog_offers(c_fill, niche_keywords=list(NICHE_EXPAND_KEYWORDS))
+                fill_res = auto_fill_all_dispatch_groups(c_fill, sync_error=str(sync_info.get("error") or ""))
             c_fill.close()
             if fill_res.get("warnings"):
                 update_settings(

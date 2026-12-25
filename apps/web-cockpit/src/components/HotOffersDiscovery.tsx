@@ -49,6 +49,7 @@ interface CatalogOfferItem {
   link: string;
   isTrending: boolean;
   commissionRate: number;
+  isRepeated14d?: boolean;
 }
 
 interface SpotlightGroup {
@@ -84,6 +85,8 @@ interface CatalogResponse {
   spotlights: SpotlightGroup[];
   categories: CategoryMeta[];
   stores: StoreMeta[];
+  excludedRepeatedCount?: number;
+  usedRepeatedFallback?: boolean;
 }
 
 interface HotOffersDiscoveryProps {
@@ -350,6 +353,13 @@ export function HotOffersDiscovery({
                 </span>
               )}
             </h2>
+            {catalog && (catalog.excludedRepeatedCount ?? 0) > 0 && (
+              <p className="text-[11px] font-medium text-slate-500 mt-0.5">
+                {catalog.usedRepeatedFallback
+                  ? "Último recurso: exibindo ofertas já apresentadas nos últimos 14 dias por falta de inéditas."
+                  : `${catalog.excludedRepeatedCount} oferta(s) já publicada(s)/apresentada(s) nos últimos 14 dias foram ocultadas.`}
+              </p>
+            )}
           </div>
         </div>
         <button
@@ -754,6 +764,12 @@ export function HotOffersDiscovery({
                           <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-extrabold inline-flex items-center gap-0.5">
                             <Zap className="w-2.5 h-2.5" />
                             Em alta
+                          </span>
+                        )}
+
+                        {item.isRepeated14d && (
+                          <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-amber-600/95 text-white text-[10px] font-bold">
+                            Repetido (&lt;14d)
                           </span>
                         )}
 

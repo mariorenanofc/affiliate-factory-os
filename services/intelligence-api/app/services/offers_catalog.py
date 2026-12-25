@@ -438,6 +438,16 @@ async def build_offers_catalog(
             }
         )
 
+    # Coleta histórico de 14 dias antes de fechar a conexão (anti-repetição por ID/URL normalizada)
+    from app.services.dispatch_groups_service import (
+        DEFAULT_DEDUPE_DAYS,
+        NICHE_EXPAND_KEYWORDS,
+        collect_recent_presented_or_published,
+        is_offer_repeated,
+    )
+
+    seen_14d = collect_recent_presented_or_published(conn, target_group="", dedupe_days=DEFAULT_DEDUPE_DAYS)
+
     # Inclui produtos salvos no CRM de outras lojas sem duplicar os da busca ao vivo
     db_rows = conn.execute(
         "SELECT * FROM products WHERE compliance_status != 'blocked' ORDER BY id DESC LIMIT 40"
@@ -494,12 +504,95 @@ async def build_offers_catalog(
     else:
         filtered.sort(key=lambda x: (x["isTrending"], x["discountPct"]), reverse=True)
 
-    total = len(filtered)
+    fresh_items: List[Dict[str, Any]] = []
+    repeated_items: List[Dict[str, Any]] = []
+    for it in filtered:
+        if is_offer_repeated(it, seen_14d):
+            it_rep = dict(it)
+            it_rep["isRepeated14d"] = True
+            repeated_items.append(it_rep)
+        else:
+            it_fresh = dict(it)
+            it_fresh["isRepeated14d"] = False
+            fresh_items.append(it_fresh)
+
+    # Se restarem poucas ofertas inéditas e não houver busca travada, amplia palavras do nicho na Shopee
+    if (
+        len(fresh_items) < min(8, limit)
+        and not search.strip()
+        and not custom_queries
+        and app_id
+        and app_secret
+        and (not seller or seller == "shopee")
+    ):
+        extra_batches = await asyncio.gather(
+            *[
+                fetch_shopee_affiliate_offers(
+                    app_id=app_id,
+                    app_secret=app_secret,
+                    keyword=kw,
+                    limit=15,
+                )
+                for kw in NICHE_EXPAND_KEYWORDS
+            ],
+            return_exceptions=True,
+        )
+        for batch in extra_batches:
+            if not isinstance(batch, list):
+                continue
+            for raw in batch:
+                title_r = str(raw.get("title") or "").strip()
+                if not title_r:
+                    continue
+                dedup_k = title_r.lower()[:55]
+                if dedup_k in seen_keys:
+                    continue
+                p_val = float(raw.get("price") or 0)
+                if p_val <= 0:
+                    continue
+                pf_val = float(raw.get("normal_price") or raw.get("price_from") or 0)
+                disc_pct = int(raw.get("discount_pct") or 0)
+                if disc_pct <= 0 and pf_val > p_val:
+                    disc_pct = int(round((1.0 - p_val / pf_val) * 100))
+                cand = {
+                    "id": str(raw.get("item_id") or raw.get("external_id") or f"exp_{len(seen_keys)}"),
+                    "title": title_r,
+                    "image": str(raw.get("image_url") or ""),
+                    "price": _fmt_brl(p_val),
+                    "priceValue": p_val,
+                    "priceFrom": _fmt_brl(pf_val) if pf_val > p_val else None,
+                    "discountPct": disc_pct,
+                    "category": _infer_category_slug(title_r, "home"),
+                    "seller": "shopee",
+                    "link": str(raw.get("affiliate_url") or raw.get("product_url") or ""),
+                    "isTrending": disc_pct >= 20,
+                    "commissionRate": float(raw.get("commission_rate") or 12.0),
+                    "isRepeated14d": False,
+                }
+                if not cand["link"] or not cand["image"]:
+                    continue
+                seen_keys.add(dedup_k)
+                if is_offer_repeated(cand, seen_14d):
+                    cand["isRepeated14d"] = True
+                    repeated_items.append(cand)
+                else:
+                    fresh_items.append(cand)
+
+    used_repeated_fallback = False
+    if fresh_items:
+        effective_filtered = fresh_items
+    elif repeated_items:
+        effective_filtered = repeated_items
+        used_repeated_fallback = True
+    else:
+        effective_filtered = []
+
+    total = len(effective_filtered)
     safe_limit = max(1, min(60, limit))
     total_pages = max(1, (total + safe_limit - 1) // safe_limit)
     safe_page = max(1, min(page, total_pages))
     start = (safe_page - 1) * safe_limit
-    paged = filtered[start : start + safe_limit]
+    paged = effective_filtered[start : start + safe_limit]
 
     # Spotlights (Casa, Beleza, Moda, Esportes) com até 4 thumbnails cada
     def _pick_spotlight(slug: str, label: str) -> Dict[str, Any]:
@@ -536,4 +629,6 @@ async def build_offers_catalog(
         "spotlights": spotlights,
         "categories": CATEGORIES_META,
         "stores": STORES_META,
+        "excludedRepeatedCount": len(repeated_items),
+        "usedRepeatedFallback": used_repeated_fallback,
     }

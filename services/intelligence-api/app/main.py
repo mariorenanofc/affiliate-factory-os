@@ -2683,7 +2683,7 @@ def toggle_automation_kill_switch(request: Request, payload: Dict[str, Any]) -> 
 @app.post("/api/dispatch-groups/auto-fill")
 async def auto_fill_dispatch_groups_endpoint(request: Request, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
     _verify_admin_access(request)
-    from app.services.dispatch_groups_service import auto_fill_all_dispatch_groups
+    from app.services.dispatch_groups_service import NICHE_EXPAND_KEYWORDS, auto_fill_all_dispatch_groups
     from app.services.offers_catalog import ensure_fresh_catalog_offers
 
     if not is_scheduler_enabled():
@@ -2719,6 +2719,16 @@ async def auto_fill_dispatch_groups_endpoint(request: Request, payload: Optional
         group_id=group_id,
         sync_error=str(sync_info.get("error") or ""),
     )
+    # Se ainda houver avisos de falta de oferta após dedupe de 14 dias, amplia palavras do nicho e tenta novamente
+    if res.get("warnings") and int(res.get("total_enqueued") or 0) == 0:
+        expanded_kws = list(dict.fromkeys([*niche_kws, *NICHE_EXPAND_KEYWORDS]))
+        sync_info = await ensure_fresh_catalog_offers(conn, niche_keywords=expanded_kws)
+        res = auto_fill_all_dispatch_groups(
+            conn,
+            profile_id=profile_id,
+            group_id=group_id,
+            sync_error=str(sync_info.get("error") or ""),
+        )
     conn.close()
     res["catalog_sync"] = sync_info
     if res.get("warnings"):
@@ -3247,6 +3257,12 @@ async def trigger_dispatch_group_now(request: Request, group_id: int) -> Dict[st
 
     sync_info = await ensure_fresh_catalog_offers(conn, niche_keywords=grp.get("keywords_required") or None)
     candidates, breakdown = collect_group_candidates(conn, grp)
+    if not candidates:
+        from app.services.dispatch_groups_service import NICHE_EXPAND_KEYWORDS
+
+        expanded_kws = list(dict.fromkeys([*(grp.get("keywords_required") or []), *NICHE_EXPAND_KEYWORDS]))
+        sync_info = await ensure_fresh_catalog_offers(conn, niche_keywords=expanded_kws)
+        candidates, breakdown = collect_group_candidates(conn, grp)
     chosen = candidates[0] if candidates else None
     if not chosen:
         conn.close()
