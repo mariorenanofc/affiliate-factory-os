@@ -2121,10 +2121,43 @@ async def list_scheduled_dispatches(
     )
 
     conn = get_conn()
-    _restore_expired_flash_sales(conn)
     release_expired_locks(conn)
     expire_stale_dispatches(conn)
     cfg = get_all_settings()
+    if due_only:
+        rows = conn.execute(
+            """
+            SELECT * FROM scheduled_dispatches
+            WHERE profile_id = ? AND status = 'pending' AND channel = 'whatsapp_queue'
+            ORDER BY scheduled_for ASC, id ASC LIMIT 50
+            """,
+            (profile_id,),
+        ).fetchall()
+        antiban = get_whatsapp_antiban_status(conn)
+        conn.close()
+        due_items = [
+            item
+            for item in (enrich_dispatch_item(row_to_dict(r)) for r in rows if r is not None)
+            if item.get("status") == "pending" and item.get("is_due")
+        ]
+        due_items.sort(key=lambda x: (str(x.get("scheduled_for_utc") or ""), int(x.get("id") or 0)))
+        return {
+            "upcoming": due_items,
+            "failed": [],
+            "sent": [],
+            "counts": {
+                "pending_total": len(rows),
+                "pending_ready": len(rows),
+                "pending_approval": 0,
+                "sending": 0,
+                "failed_total": 0,
+                "sent_today": 0,
+            },
+            "antiban": antiban,
+            "kill_switch": str(cfg.get("automation_kill_switch") or "0") == "1",
+        }
+
+    _restore_expired_flash_sales(conn)
     await auto_heal_whatsapp_queue_async(conn, cfg)
     rows = conn.execute(
         "SELECT * FROM scheduled_dispatches WHERE profile_id = ? ORDER BY id DESC LIMIT 150",

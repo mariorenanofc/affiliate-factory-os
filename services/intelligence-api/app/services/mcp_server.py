@@ -44,6 +44,7 @@ MCP_TOOLS: List[Dict[str, Any]] = [
                 "product_id": {"type": "integer", "description": "ID do produto no catálogo"},
                 "media_url": {"type": "string", "description": "URL da foto do produto (obrigatória no WhatsApp)"},
                 "target_group": {"type": "string", "description": "Nome do grupo alvo (ex: Achadinhos & Ofertas VIP)"},
+                "target_group_jid": {"type": "string", "description": "JID exato do grupo WhatsApp (ex: 120363...@g.us). Se omitido, resolve automaticamente."},
                 "store_key": {"type": "string", "default": "shopee"},
                 "idempotency_key": {"type": "string", "description": "Chave opcional para evitar duplicação em retries"},
             },
@@ -317,6 +318,7 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
             req_pid = int(args["product_id"]) if args.get("product_id") else None
             req_media = str(args.get("media_url") or "").strip()
             req_group = str(args.get("target_group") or "").strip()
+            req_jid = str(args.get("target_group_jid") or "").strip()
             store_key = str(args.get("store_key") or "shopee").strip() or "shopee"
             idem_key = build_dispatch_idempotency_key(
                 channel, sched_utc, text, str(args.get("idempotency_key") or "")
@@ -383,25 +385,51 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
                 resolved_media = await resolve_media_via_inspect(text, cfg)
                 if resolved_media:
                     media_source = "inspect_product_url"
+            resolved_jid = req_jid
+            if channel == "whatsapp_queue" and not resolved_jid:
+                grp_rows = conn.execute(
+                    "SELECT target_group, target_group_jid FROM dispatch_groups WHERE profile_id = 1 AND target_group_jid != '' ORDER BY enabled DESC, id ASC"
+                ).fetchall()
+                tg_low = (resolved_group or "").strip().lower()
+                for gr in grp_rows:
+                    g_name = str(gr["target_group"] or "").strip().lower()
+                    g_jid = str(gr["target_group_jid"] or "").strip()
+                    if not g_jid:
+                        continue
+                    if not tg_low or g_name == tg_low or tg_low in g_name or g_name in tg_low:
+                        resolved_jid = g_jid
+                        break
+                if not resolved_jid and str(cfg.get("whatsapp_worker_groups_json") or "").strip():
+                    try:
+                        for wg in json.loads(str(cfg.get("whatsapp_worker_groups_json") or "[]")):
+                            w_name = str(wg.get("name") or wg.get("subject") or "").strip().lower()
+                            w_jid = str(wg.get("jid") or wg.get("id") or "").strip()
+                            if w_jid and (not tg_low or w_name == tg_low or tg_low in w_name or w_name in tg_low):
+                                resolved_jid = w_jid
+                                break
+                    except Exception:
+                        pass
+
             audit_json = _append_audit_entry(
                 "[]",
                 "new",
                 "pending",
                 origin="mcp",
-                reason=f"Agendado para {sched_utc} (grupo: {resolved_group or '-'}, media: {media_source})",
+                reason=f"Agendado para {sched_utc} (grupo: {resolved_group or '-'}, jid: {resolved_jid or '-'}, media: {media_source})",
             )
             cur = conn.cursor()
             cur.execute(
                 """
                 INSERT INTO scheduled_dispatches (
-                    profile_id, product_id, channel, target_group, origin, store_key,
+                    profile_id, product_id, channel, target_group, target_group_jid, origin, store_key,
                     payload_text, media_url, scheduled_for, status, idempotency_key, audit_log_json, created_at
-                ) VALUES (1, ?, ?, ?, 'mcp', ?, ?, ?, ?, 'pending', ?, ?, ?)
+                ) VALUES (1, ?, ?, ?, ?, 'mcp', ?, ?, ?, ?, 'pending', ?, ?, ?)
                 """,
                 (
                     resolved_pid,
                     channel,
                     resolved_group,
+                    resolved_jid,
                     store_key,
                     text,
                     resolved_media,

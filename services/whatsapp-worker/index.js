@@ -140,7 +140,7 @@ async function downloadImageBuffer(mediaUrl) {
   if (MEDIA_WORKER_SECRET && fullUrl.startsWith(MEDIA_WORKER_BASE)) {
     headers["X-Worker-Token"] = MEDIA_WORKER_SECRET;
   }
-  const res = await fetch(fullUrl, { headers });
+  const res = await fetch(fullUrl, { headers, signal: AbortSignal.timeout(30000) });
   if (!res.ok) {
     throw new Error(`Falha ao baixar imagem (HTTP ${res.status})`);
   }
@@ -154,7 +154,7 @@ async function processDueQueueOnce() {
   try {
     const schedRes = await fetch(`${API_BASE}/api/scheduler?due_only=true`, {
       headers: apiHeaders(),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(30000),
     });
     if (!schedRes.ok) {
       lastError = `Erro ao consultar fila (HTTP ${schedRes.status})`;
@@ -163,15 +163,20 @@ async function processDueQueueOnce() {
     }
     const data = await schedRes.json();
     if (data.kill_switch) {
+      lastError = "";
       return; // Kill switch global ativo: para imediatamente
     }
     if (data.antiban && !data.antiban.can_send_now) {
+      lastError = "";
       return;
     }
     const dueItem = (data.upcoming || []).find(
       (i) => i.channel === "whatsapp_queue" && i.status === "pending" && i.is_due
     );
-    if (!dueItem) return;
+    if (!dueItem) {
+      lastError = "";
+      return;
+    }
 
     console.log(`[whatsapp-worker] Item #${dueItem.id} elegivel para envio (jid=${dueItem.target_group_jid || "legacy"})`);
     const targetJidRaw = String(dueItem.target_group_jid || "").trim();
@@ -218,7 +223,7 @@ async function processDueQueueOnce() {
     const claimRes = await fetch(`${API_BASE}/api/scheduler/${dueItem.id}/claim`, {
       method: "POST",
       headers: apiHeaders({ "Content-Type": "application/json" }),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(30000),
       body: JSON.stringify({
         instance_id: INSTANCE_ID,
         open_group_title: targetName,
@@ -273,7 +278,7 @@ async function processDueQueueOnce() {
       const markRes = await fetch(`${API_BASE}/api/scheduler/${dueItem.id}/mark-sent`, {
         method: "POST",
         headers: apiHeaders({ "Content-Type": "application/json" }),
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(30000),
         body: JSON.stringify({
           instance_id: INSTANCE_ID,
           confirmed_dom: true,
