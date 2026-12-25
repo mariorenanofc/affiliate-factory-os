@@ -331,7 +331,7 @@ def extract_shopee_item_id(value: Any) -> str:
     m = re.search(r"i\.(\d+)\.(\d+)", raw)
     if m:
         return m.group(2)
-    m2 = re.search(r"/product/\d+/(\d+)", raw)
+    m2 = re.search(r"/(?:product|opaanlp)/\d+/(\d+)", raw)
     if m2:
         return m2.group(1)
     m3 = re.fullmatch(r"(?:shopee_)?(\d{6,})", raw)
@@ -422,12 +422,125 @@ def collect_recent_presented_or_published(
                 if iid:
                     seen_item_ids.add(iid)
 
+    # Inclui histórico de apresentações (search_hot_offers) nos últimos N dias
+    try:
+        pres_rows = conn.execute(
+            "SELECT item_id, normalized_url, presented_at FROM offer_presentation_history ORDER BY id DESC LIMIT 500"
+        ).fetchall()
+        for pr in pres_rows:
+            pa = str(pr["presented_at"] or "")
+            if not pa or parse_iso_utc(pa) < cutoff:
+                continue
+            iid_p = str(pr["item_id"] or "").strip()
+            if iid_p:
+                seen_item_ids.add(iid_p)
+            nurl_p = str(pr["normalized_url"] or "").strip()
+            if nurl_p:
+                seen_urls.add(nurl_p)
+    except Exception:
+        pass
+
+    # Enriquecer shortlinks já resolvidos em cache (ex.: s.shopee.com.br -> item_id)
+    if raw_urls:
+        try:
+            cache_rows = conn.execute(
+                "SELECT short_url, item_id, canonical_url FROM shortlink_resolutions"
+            ).fetchall()
+            for cr in cache_rows:
+                su = str(cr["short_url"] or "").strip().lower()
+                if su in raw_urls or normalize_product_url(su) in seen_urls:
+                    iid_c = str(cr["item_id"] or "").strip()
+                    if iid_c:
+                        seen_item_ids.add(iid_c)
+                    canon_c = normalize_product_url(cr["canonical_url"])
+                    if canon_c:
+                        seen_urls.add(canon_c)
+        except Exception:
+            pass
+
     return {
         "product_ids": seen_pids,
         "shopee_item_ids": seen_item_ids,
         "normalized_urls": seen_urls,
         "raw_urls": raw_urls,
     }
+
+
+async def resolve_and_cache_shortlinks(conn: Any, raw_urls: Set[str], max_resolve: int = 12) -> int:
+    """Resolve shortlinks Shopee (s.shopee.com.br) sem item_id via HEAD Location e persiste em cache."""
+    import asyncio
+    import httpx
+
+    candidates: List[str] = []
+    for u in sorted(raw_urls):
+        low = str(u or "").strip().lower()
+        if "s.shopee.com.br/" not in low or extract_shopee_item_id(low):
+            continue
+        row = conn.execute(
+            "SELECT short_url FROM shortlink_resolutions WHERE short_url = ? LIMIT 1",
+            (low,),
+        ).fetchone()
+        if not row:
+            candidates.append(low)
+        if len(candidates) >= max_resolve:
+            break
+    if not candidates:
+        return 0
+
+    async def _resolve_one(client: httpx.AsyncClient, short_u: str) -> Tuple[str, str, str]:
+        try:
+            resp = await client.head(short_u, follow_redirects=False)
+            loc = str(resp.headers.get("location") or "")
+            return short_u, extract_shopee_item_id(loc), loc[:500]
+        except Exception:
+            return short_u, "", ""
+
+    async with httpx.AsyncClient(timeout=2.5) as client:
+        results = await asyncio.gather(*[_resolve_one(client, u) for u in candidates])
+
+    now_iso = format_utc_iso(now_utc())
+    saved = 0
+    for short_u, iid, loc in results:
+        if not iid and not loc:
+            continue
+        conn.execute(
+            """
+            INSERT INTO shortlink_resolutions (short_url, item_id, canonical_url, resolved_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(short_url) DO UPDATE SET
+                item_id = excluded.item_id,
+                canonical_url = excluded.canonical_url,
+                resolved_at = excluded.resolved_at
+            """,
+            (short_u, iid, loc, now_iso),
+        )
+        saved += 1
+    if saved:
+        conn.commit()
+    return saved
+
+
+def record_offer_presentations(
+    conn: Any, items: List[Dict[str, Any]], source: str = "search_hot_offers"
+) -> None:
+    """Registra ofertas apresentadas em grades/buscas para exclusão nos próximos 14 dias."""
+    if not items:
+        return
+    now_iso = format_utc_iso(now_utc())
+    for it in items:
+        iid = extract_shopee_item_id(it.get("item_id") or it.get("external_id") or it.get("id") or it.get("original_url") or it.get("affiliate_url"))
+        nurl = normalize_product_url(it.get("original_url") or it.get("affiliate_url") or it.get("link"))
+        title = str(it.get("title") or "")[:200]
+        if not iid and not nurl:
+            continue
+        conn.execute(
+            """
+            INSERT INTO offer_presentation_history (item_id, normalized_url, title, source, presented_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (iid, nurl, title, source, now_iso),
+        )
+    conn.commit()
 
 
 def is_offer_repeated(item: Dict[str, Any], seen: Dict[str, Set[Any]]) -> bool:

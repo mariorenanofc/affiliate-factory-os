@@ -600,6 +600,27 @@ def test_task10_14_day_anti_repetition_excludes_by_id_and_normalized_url():
     assert len(cands_fb) == 2
     assert all(c["is_repeated_14d"] is True for c in cands_fb)
     assert bd_fb["repeated_fallback_used"] == 2
+
+    # Shortlink cache (opaanlp) + offer_presentation_history -> is_offer_repeated
+    from app.services.dispatch_groups_service import (
+        collect_recent_presented_or_published,
+        extract_shopee_item_id,
+        is_offer_repeated,
+        record_offer_presentations,
+    )
+    assert extract_shopee_item_id("https://shopee.com.br/opaanlp/1252629078/18598019991?x=1") == "18598019991"
+    conn.execute(
+        "INSERT INTO shortlink_resolutions (short_url, item_id, canonical_url, resolved_at) VALUES (?, ?, ?, ?)",
+        ("https://s.shopee.com.br/sifao123", "555666777", "https://shopee.com.br/opaanlp/12/555666777", now.isoformat()),
+    )
+    record_offer_presentations(
+        conn,
+        [{"item_id": "444333222", "affiliate_url": "https://s.shopee.com.br/protelim", "title": "Kit Protelim"}],
+        source="search_hot_offers",
+    )
+    seen_full = collect_recent_presented_or_published(conn, target_group="", dedupe_days=14)
+    assert is_offer_repeated({"item_id": "555666777", "affiliate_url": "https://s.shopee.com.br/novo-link"}, seen_full) is True
+    assert is_offer_repeated({"item_id": "444333222", "affiliate_url": "https://s.shopee.com.br/outro"}, seen_full) is True
     conn.close()
 
 

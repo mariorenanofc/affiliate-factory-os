@@ -378,6 +378,7 @@ async def fetch_shopee_affiliate_offers(
                     )
                     offers.append(
                         {
+                            "item_id": str(n.get("itemId") or ""),
                             "title": n.get("productName", ""),
                             "platform": "shopee",
                             "price": price,

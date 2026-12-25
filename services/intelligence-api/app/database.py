@@ -644,6 +644,22 @@ def init_db() -> None:
             audited_at TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS offer_presentation_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_id TEXT NOT NULL DEFAULT '',
+            normalized_url TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT 'search_hot_offers',
+            presented_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS shortlink_resolutions (
+            short_url TEXT PRIMARY KEY,
+            item_id TEXT NOT NULL DEFAULT '',
+            canonical_url TEXT NOT NULL DEFAULT '',
+            resolved_at TEXT NOT NULL
+        );
         """
     )
 

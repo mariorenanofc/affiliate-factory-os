@@ -444,9 +444,12 @@ async def build_offers_catalog(
         NICHE_EXPAND_KEYWORDS,
         collect_recent_presented_or_published,
         is_offer_repeated,
+        resolve_and_cache_shortlinks,
     )
 
     seen_14d = collect_recent_presented_or_published(conn, target_group="", dedupe_days=DEFAULT_DEDUPE_DAYS)
+    if await resolve_and_cache_shortlinks(conn, seen_14d["raw_urls"]) > 0:
+        seen_14d = collect_recent_presented_or_published(conn, target_group="", dedupe_days=DEFAULT_DEDUPE_DAYS)
 
     # Inclui produtos salvos no CRM de outras lojas sem duplicar os da busca ao vivo
     db_rows = conn.execute(

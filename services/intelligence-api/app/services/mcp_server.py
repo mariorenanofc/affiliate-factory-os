@@ -235,13 +235,16 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
                 NICHE_EXPAND_KEYWORDS,
                 collect_recent_presented_or_published,
                 is_offer_repeated,
+                record_offer_presentations,
+                resolve_and_cache_shortlinks,
             )
 
             kw = str(args.get("keyword") or "organizador")
             max_p = float(args.get("max_price") or 100.0)
             conn_hot = get_conn()
             seen_14d = collect_recent_presented_or_published(conn_hot, target_group="", dedupe_days=DEFAULT_DEDUPE_DAYS)
-            conn_hot.close()
+            if await resolve_and_cache_shortlinks(conn_hot, seen_14d["raw_urls"]) > 0:
+                seen_14d = collect_recent_presented_or_published(conn_hot, target_group="", dedupe_days=DEFAULT_DEDUPE_DAYS)
 
             offers = await fetch_shopee_affiliate_offers(
                 cfg.get("shopee_app_id", ""),
@@ -257,7 +260,7 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
                 for o in batch:
                     if float(o.get("price") or 0.0) > max_p:
                         continue
-                    url_k = str(o.get("affiliate_url") or o.get("product_url") or o.get("title") or "").strip().lower()
+                    url_k = str(o.get("item_id") or o.get("affiliate_url") or o.get("product_url") or o.get("title") or "").strip().lower()
                     if url_k in seen_batch:
                         continue
                     seen_batch.add(url_k)
@@ -285,6 +288,9 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
                         break
 
             result_offers = fresh_offers[:10] if fresh_offers else repeated_offers[:8]
+            if fresh_offers:
+                record_offer_presentations(conn_hot, result_offers, source="search_hot_offers")
+            conn_hot.close()
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
