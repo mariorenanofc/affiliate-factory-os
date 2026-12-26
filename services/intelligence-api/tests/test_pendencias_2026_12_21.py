@@ -623,6 +623,20 @@ def test_task10_14_day_anti_repetition_excludes_by_id_and_normalized_url():
     assert is_offer_repeated({"item_id": "444333222", "affiliate_url": "https://s.shopee.com.br/outro"}, seen_full) is True
     conn.close()
 
+    # _PgCursorWrapper deve expor rowcount (causa raiz do HTTP 500 no /claim em Postgres)
+    class _FakePgRawCursor:
+        rowcount = 1
+        def execute(self, sql, params=None):
+            return None
+        def fetchone(self):
+            return None
+        def fetchall(self):
+            return []
+
+    pg_cur = db_mod._PgCursorWrapper(_FakePgRawCursor())
+    pg_cur.execute("UPDATE scheduled_dispatches SET status = 'sending' WHERE id = ?", (71,))
+    assert pg_cur.rowcount == 1
+
 
 if __name__ == "__main__":
     test_item8_agent_bridge_flow_and_auth()

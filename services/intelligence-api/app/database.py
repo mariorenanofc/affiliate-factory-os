@@ -205,6 +205,13 @@ class _PgCursorWrapper:
     def fetchall(self) -> List[Dict[str, Any]]:
         return list(self._cur.fetchall())
 
+    @property
+    def rowcount(self) -> int:
+        return int(getattr(self._cur, "rowcount", 0) or 0)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._cur, name)
+
 
 class _PgConnWrapper:
     """Wrapper compatível com sqlite3.Connection para PostgreSQL (Neon)."""
