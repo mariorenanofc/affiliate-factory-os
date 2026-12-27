@@ -738,6 +738,48 @@ def test_task11_perf_pool_cors_cache_and_pagination() -> None:
     assert "result" in mcp_res_alias, mcp_res_alias
     assert '"ok": true' in mcp_res_alias["result"]["content"][0]["text"].lower()
 
+    # 6. Proxy _forward_heavy_media_to_worker com multipart/form-data não usa request.aiter_bytes()
+    captured_fwd = {}
+
+    class _FakeResp:
+        status_code = 200
+        content = b'{"ok": true}'
+        headers = {"content-type": "application/json"}
+
+    class _FakeAsyncClient:
+        def __init__(self, *a, **kw):
+            pass
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *a):
+            return False
+        async def request(self, method, target, content=None, headers=None):
+            captured_fwd["method"] = method
+            captured_fwd["target"] = target
+            captured_fwd["content"] = content
+            captured_fwd["headers"] = headers or {}
+            return _FakeResp()
+
+    import httpx
+    orig_async_client = httpx.AsyncClient
+    orig_mw_url = os.environ.get("MEDIA_WORKER_URL", "")
+    os.environ["MEDIA_WORKER_URL"] = "https://worker.example.run.app"
+    httpx.AsyncClient = _FakeAsyncClient
+    try:
+        fwd_res = client.post(
+            "/api/creatives/remix-viral",
+            data={"product_id": "1", "video_url": "https://www.tiktok.com/@a/video/123"},
+        )
+        assert fwd_res.status_code == 200, fwd_res.text
+        assert isinstance(captured_fwd["content"], (bytes, bytearray))
+        assert b"product_id" in captured_fwd["content"]
+    finally:
+        httpx.AsyncClient = orig_async_client
+        if orig_mw_url:
+            os.environ["MEDIA_WORKER_URL"] = orig_mw_url
+        else:
+            os.environ.pop("MEDIA_WORKER_URL", None)
+
 
 if __name__ == "__main__":
     test_item8_agent_bridge_flow_and_auth()

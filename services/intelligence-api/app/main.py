@@ -142,16 +142,10 @@ async def _forward_heavy_media_to_worker(request: Request, call_next: Any) -> Re
     try:
         async with httpx.AsyncClient(timeout=240.0, follow_redirects=True) as client_http:
             if request.method in ("POST", "PUT", "PATCH"):
-                ct = str(request.headers.get("content-type") or "").lower()
-                if "multipart/form-data" in ct:
-                    resp = await client_http.request(
-                        request.method, target, content=request.aiter_bytes(), headers=fwd_headers
-                    )
-                else:
-                    raw_body = await request.body()
-                    resp = await client_http.request(
-                        request.method, target, content=raw_body, headers=fwd_headers
-                    )
+                raw_body = await request.body()
+                resp = await client_http.request(
+                    request.method, target, content=raw_body, headers=fwd_headers
+                )
             else:
                 resp = await client_http.request(request.method, target, headers=fwd_headers)
         if resp.status_code in (401, 403):
