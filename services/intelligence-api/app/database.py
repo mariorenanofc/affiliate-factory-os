@@ -258,12 +258,20 @@ class _PgConnectionPool:
         self._stmt_timeout_ms = max(2000, int(os.environ.get("DB_STATEMENT_TIMEOUT_MS", "15000") or 15000))
 
     def _open_raw(self) -> Any:
-        return psycopg.connect(
+        raw = psycopg.connect(
             self.db_url,
             row_factory=dict_row,
             connect_timeout=self._connect_timeout,
-            options=f"-c statement_timeout={self._stmt_timeout_ms}",
         )
+        try:
+            raw.execute(f"SET statement_timeout = {int(self._stmt_timeout_ms)}")
+            raw.commit()
+        except Exception:
+            try:
+                raw.rollback()
+            except Exception:
+                pass
+        return raw
 
     def acquire(self) -> _PgConnWrapper:
         while True:

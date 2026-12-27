@@ -453,26 +453,36 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
         if tool_name == "register_published":
             from app.services.scheduler_service import register_published_dispatch
 
-            conn = get_conn()
+            def _run_register_sync() -> Dict[str, Any]:
+                conn = get_conn()
+                try:
+                    return register_published_dispatch(
+                        conn,
+                        channel=str(args.get("channel") or "whatsapp_queue"),
+                        target_group=str(args.get("target_group") or "Achadinhos & Ofertas VIP"),
+                        payload_text=str(args.get("payload_text") or ""),
+                        media_url=str(args.get("media_url") or ""),
+                        product_url=str(args.get("product_url") or ""),
+                        published_at=str(args.get("published_at") or ""),
+                        source=str(args.get("source") or "manual_direct"),
+                        idempotency_key=str(args.get("idempotency_key") or ""),
+                    )
+                finally:
+                    conn.close()
+
             try:
-                res_pub = register_published_dispatch(
-                    conn,
-                    channel=str(args.get("channel") or "whatsapp_queue"),
-                    target_group=str(args.get("target_group") or "Achadinhos & Ofertas VIP"),
-                    payload_text=str(args.get("payload_text") or ""),
-                    media_url=str(args.get("media_url") or ""),
-                    product_url=str(args.get("product_url") or ""),
-                    published_at=str(args.get("published_at") or ""),
-                    source=str(args.get("source") or "manual_direct"),
-                    idempotency_key=str(args.get("idempotency_key") or ""),
-                )
+                res_pub = await asyncio.to_thread(_run_register_sync)
+            except ValueError as err:
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
-                    "result": {"content": [{"type": "text", "text": json.dumps(res_pub, ensure_ascii=False)}]},
+                    "error": {"code": -32602, "message": str(err)},
                 }
-            finally:
-                conn.close()
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"content": [{"type": "text", "text": json.dumps(res_pub, ensure_ascii=False)}]},
+            }
 
         if tool_name == "get_reports_summary":
             conn = get_conn()
