@@ -716,6 +716,28 @@ def test_task11_perf_pool_cors_cache_and_pagination() -> None:
     assert "result" in mcp_res, mcp_res
     assert '"ok": true' in mcp_res["result"]["content"][0]["text"].lower()
 
+    # 5. MCP register_published aceita alias url + price sem payload_text
+    mcp_res_alias = asyncio.run(
+        handle_mcp_jsonrpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 100,
+                "method": "tools/call",
+                "params": {
+                    "name": "register_published",
+                    "arguments": {
+                        "channel": "whatsapp_queue",
+                        "url": "https://s.shopee.com.br/mcptest100",
+                        "price": 49.9,
+                        "idempotency_key": "pub-mcp-test-100",
+                    },
+                },
+            }
+        )
+    )
+    assert "result" in mcp_res_alias, mcp_res_alias
+    assert '"ok": true' in mcp_res_alias["result"]["content"][0]["text"].lower()
+
 
 if __name__ == "__main__":
     test_item8_agent_bridge_flow_and_auth()

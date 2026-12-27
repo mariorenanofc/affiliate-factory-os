@@ -60,14 +60,16 @@ MCP_TOOLS: List[Dict[str, Any]] = [
             "properties": {
                 "channel": {"type": "string", "enum": ["telegram", "whatsapp_queue"], "default": "whatsapp_queue"},
                 "target_group": {"type": "string", "default": "Achadinhos & Ofertas VIP"},
-                "payload_text": {"type": "string"},
+                "payload_text": {"type": "string", "description": "Texto exato publicado (opcional se informar product_url/url)"},
                 "media_url": {"type": "string"},
-                "product_url": {"type": "string"},
+                "product_url": {"type": "string", "description": "Link de afiliado publicado (aceita alias url)"},
+                "url": {"type": "string", "description": "Alias de product_url"},
+                "title": {"type": "string"},
+                "price": {"type": "number"},
                 "published_at": {"type": "string", "description": "ISO 8601 com fuso (ex: 2026-12-21T13:39:00-03:00)"},
                 "source": {"type": "string", "default": "manual_direct"},
                 "idempotency_key": {"type": "string"},
             },
-            "required": ["payload_text"],
         },
     },
     {
@@ -457,13 +459,20 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
             def _run_register_sync() -> Dict[str, Any]:
                 conn = get_conn()
                 try:
+                    raw_text = str(args.get("payload_text") or "").strip()
+                    raw_url = str(args.get("product_url") or args.get("url") or "").strip()
+                    if not raw_text:
+                        parts = [str(args.get("title") or "").strip()]
+                        if args.get("price") not in (None, ""):
+                            parts.append(f"R$ {args.get('price')}")
+                        raw_text = " — ".join(p for p in parts if p)
                     return register_published_dispatch(
                         conn,
                         channel=str(args.get("channel") or "whatsapp_queue"),
                         target_group=str(args.get("target_group") or "Achadinhos & Ofertas VIP"),
-                        payload_text=str(args.get("payload_text") or ""),
+                        payload_text=raw_text,
                         media_url=str(args.get("media_url") or ""),
-                        product_url=str(args.get("product_url") or ""),
+                        product_url=raw_url,
                         published_at=str(args.get("published_at") or ""),
                         source=str(args.get("source") or "manual_direct"),
                         idempotency_key=str(args.get("idempotency_key") or ""),

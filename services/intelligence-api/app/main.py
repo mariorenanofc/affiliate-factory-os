@@ -154,6 +154,16 @@ async def _forward_heavy_media_to_worker(request: Request, call_next: Any) -> Re
                     )
             else:
                 resp = await client_http.request(request.method, target, headers=fwd_headers)
+        if resp.status_code in (401, 403):
+            return JSONResponse(
+                status_code=502,
+                content={
+                    "detail": (
+                        "Falha de autenticação entre o servidor da API e o Media Worker (Cloud Run). "
+                        "Verifique se MEDIA_WORKER_SECRET na VM está igual ao do Cloud Run."
+                    )
+                },
+            )
         return Response(
             content=resp.content,
             status_code=resp.status_code,
@@ -785,12 +795,20 @@ async def get_live_radar(month: Optional[int] = Query(default=None)) -> Dict[str
 
     cfg = await asyncio.to_thread(get_all_settings)
     seasonal = get_seasonal_intelligence(month_override=month)
+    radar_warnings: List[str] = []
+
+    async def _bounded_radar(coro: Any, fallback: Any, label: str, timeout_s: float = 8.0) -> Any:
+        try:
+            return await asyncio.wait_for(coro, timeout=timeout_s)
+        except Exception:
+            radar_warnings.append(f"Fonte '{label}' demorou para responder e foi exibida parcialmente.")
+            return fallback
 
     g_trends, ml_trends, yt_virals, cross_hypes = await asyncio.gather(
-        fetch_google_trends_brazil(limit=8),
-        fetch_meli_official_trends(access_token=cfg.get("meli_access_token", "")),
-        fetch_youtube_viral_velocity(api_key=cfg.get("youtube_api_key", "")),
-        fetch_cross_marketplace_hypes(youtube_api_key=cfg.get("youtube_api_key", ""), limit=8),
+        _bounded_radar(fetch_google_trends_brazil(limit=8), [], "Google Trends"),
+        _bounded_radar(fetch_meli_official_trends(access_token=cfg.get("meli_access_token", "")), [], "Mercado Livre"),
+        _bounded_radar(fetch_youtube_viral_velocity(api_key=cfg.get("youtube_api_key", "")), [], "YouTube Virais"),
+        _bounded_radar(fetch_cross_marketplace_hypes(youtube_api_key=cfg.get("youtube_api_key", ""), limit=8), [], "Hypes Cross-Marketplace"),
     )
 
     payload = {
@@ -800,6 +818,7 @@ async def get_live_radar(month: Optional[int] = Query(default=None)) -> Dict[str
         "youtube_viral_velocity": yt_virals,
         "global_arbitrage_signals": CURATED_GLOBAL_VIRAL_SIGNALS,
         "cross_marketplace_hypes": cross_hypes,
+        "warnings": radar_warnings,
     }
     _RADAR_ENDPOINT_CACHE[cache_key] = {"expires_at": now_ts + 900.0, "payload": payload}
     return payload
@@ -2764,7 +2783,7 @@ def register_published_endpoint(request: Request, payload: Dict[str, Any]) -> Di
             target_group=str(payload.get("target_group") or "Achadinhos & Ofertas VIP"),
             payload_text=str(payload.get("payload_text") or ""),
             media_url=str(payload.get("media_url") or ""),
-            product_url=str(payload.get("product_url") or ""),
+            product_url=str(payload.get("product_url") or payload.get("url") or ""),
             published_at=str(payload.get("published_at") or ""),
             source=str(payload.get("source") or "manual_direct"),
             idempotency_key=str(payload.get("idempotency_key") or ""),

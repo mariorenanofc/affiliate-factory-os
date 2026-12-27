@@ -16,9 +16,9 @@ export const API_BASE = (
   "http://localhost:8000"
 ).replace(/\/+$/, "");
 
-export const MEDIA_WORKER_BASE = (
-  process.env.NEXT_MEDIA_WORKER_URL || API_BASE
-).replace(/\/+$/, "");
+// Chamadas autenticadas de mídia passam pelo proxy da API VM (_forward_heavy_media_to_worker),
+// que valida o X-MCP-Token do usuário e injeta o X-Worker-Token (MEDIA_WORKER_SECRET) para o Cloud Run.
+export const MEDIA_WORKER_BASE = API_BASE;
 
 export function mediaUrl(path?: string): string {
   if (!path) return "";
