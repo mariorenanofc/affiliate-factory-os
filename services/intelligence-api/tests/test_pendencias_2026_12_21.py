@@ -780,6 +780,35 @@ def test_task11_perf_pool_cors_cache_and_pagination() -> None:
         else:
             os.environ.pop("MEDIA_WORKER_URL", None)
 
+    # 7. Task #12: Auto-update endpoints (status, toggle kill switch e report de rollback)
+    st0 = client.get("/api/system/auto-update/status")
+    assert st0.status_code == 200, st0.text
+    assert st0.json()["paused"] is False
+    assert unauth_client.get("/api/system/auto-update/status").status_code == 401
+
+    tog = client.post("/api/system/auto-update/toggle", json={"paused": True})
+    assert tog.status_code == 200
+    assert tog.json()["paused"] is True
+    assert tog.json()["can_apply"] is False
+
+    rep = client.post(
+        "/api/system/auto-update/report",
+        json={
+            "outcome": "rolled_back",
+            "prev_commit": "758995b",
+            "target_commit": "deadbeef",
+            "reason": "Health falhou; rollback automatico OK.",
+            "local_health_ok": True,
+            "public_health_ok": True,
+            "duration_s": 12,
+        },
+    )
+    assert rep.status_code == 200, rep.text
+    st1 = client.get("/api/system/auto-update/status").json()
+    assert st1["last_event"]["outcome"] == "rolled_back"
+    assert st1["last_event"]["prev_commit"] == "758995b"
+    client.post("/api/system/auto-update/toggle", json={"paused": False})
+
 
 if __name__ == "__main__":
     test_item8_agent_bridge_flow_and_auth()

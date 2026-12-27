@@ -456,6 +456,24 @@ export default function AffiliateGuidedCockpit() {
   const [studioSubTab, setStudioSubTab] = useState<"flow" | "publish" | "extras">("flow");
   const [studioModalOpen, setStudioModalOpen] = useState<boolean>(false);
   const [rulesSubTab, setRulesSubTab] = useState<"rules" | "vault" | "simulator">("rules");
+  const [autoUpdateStatus, setAutoUpdateStatus] = useState<{
+    paused: boolean;
+    sending_count: number;
+    can_apply: boolean;
+    history: Array<{
+      timestamp_utc: string;
+      outcome: string;
+      prev_commit: string;
+      target_commit: string;
+      reason: string;
+      local_health_ok: boolean;
+      public_health_ok: boolean;
+      duration_s: number;
+    }>;
+    install_command: string;
+    simulate_command: string;
+  } | null>(null);
+  const [togglingAutoUpdate, setTogglingAutoUpdate] = useState<boolean>(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [androidHealth, setAndroidHealth] = useState<AndroidAgentHealth | null>(null);
   const [androidFeedback, setAndroidFeedback] = useState<AndroidDraftResult | null>(null);
@@ -553,6 +571,14 @@ export default function AffiliateGuidedCockpit() {
     document.documentElement.classList.toggle("dark", next);
     window.localStorage.setItem("af_theme_mode", next ? "dark" : "light");
   };
+
+  useEffect(() => {
+    if (station === "rules" && rulesSubTab === "vault" && !autoUpdateStatus && adminUnlocked) {
+      apiFetch<typeof autoUpdateStatus>("/api/system/auto-update/status")
+        .then((res) => setAutoUpdateStatus(res))
+        .catch(() => null);
+    }
+  }, [station, rulesSubTab, autoUpdateStatus, adminUnlocked]);
 
   const copyToClipboard = (key: string, text: string) => {
     navigator.clipboard.writeText(text);
@@ -4172,6 +4198,136 @@ export default function AffiliateGuidedCockpit() {
                 {/* Bloco 3: Cofre Local de Chaves Opcionais (Protegido por padrão) */}
                 {rulesSubTab === "vault" && (
                 <>
+                <section className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 sm:p-6 shadow-sm space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
+                          Auto-Update Seguro da API (VM Hetzner)
+                        </h2>
+                        <span
+                          className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
+                            autoUpdateStatus?.paused
+                              ? "bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300"
+                              : "bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300"
+                          }`}
+                        >
+                          {autoUpdateStatus?.paused ? "Pausado (Kill Switch)" : "Ativo (a cada 10 min)"}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        Atualiza somente a API quando há commit novo e faz rollback automático se o /health falhar em até 2 min. Nunca reinicia o WhatsApp Worker.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const s = await apiFetch<typeof autoUpdateStatus>("/api/system/auto-update/status");
+                            setAutoUpdateStatus(s);
+                          } catch (err) {
+                            showNotice(extrairMensagemErro(err));
+                          }
+                        }}
+                        className="press-feedback px-3 py-2 rounded-xl text-xs font-bold border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        Atualizar status
+                      </button>
+                      <button
+                        type="button"
+                        disabled={togglingAutoUpdate}
+                        onClick={async () => {
+                          setTogglingAutoUpdate(true);
+                          try {
+                            const nextPaused = !(autoUpdateStatus?.paused ?? false);
+                            const res = await apiFetch<typeof autoUpdateStatus>("/api/system/auto-update/toggle", {
+                              method: "POST",
+                              body: JSON.stringify({ paused: nextPaused }),
+                            });
+                            setAutoUpdateStatus(res);
+                            showNotice(nextPaused ? "Auto-update pausado." : "Auto-update reativado.");
+                          } catch (err) {
+                            showNotice(extrairMensagemErro(err));
+                          } finally {
+                            setTogglingAutoUpdate(false);
+                          }
+                        }}
+                        className={`press-feedback px-3.5 py-2 rounded-xl text-xs font-bold text-white transition disabled:opacity-50 ${
+                          autoUpdateStatus?.paused
+                            ? "bg-emerald-600 hover:bg-emerald-700"
+                            : "bg-amber-600 hover:bg-amber-700"
+                        }`}
+                      >
+                        {autoUpdateStatus?.paused ? "Reativar Auto-Update" : "Pausar Auto-Update"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                        Instalação única na VM (copiar e rodar uma vez como root):
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          copyToClipboard(
+                            "auto_update_cmd",
+                            autoUpdateStatus?.install_command ||
+                              "sudo bash /opt/affiliate-factory-os/services/intelligence-api/install-auto-update.sh"
+                          );
+                          showNotice("Comando de instalação copiado!");
+                        }}
+                        className="text-[11px] font-bold text-commerce-orange hover:underline"
+                      >
+                        {copiedField === "auto_update_cmd" ? "Copiado ✓" : "Copiar comando"}
+                      </button>
+                    </div>
+                    <code className="block text-[11px] font-mono text-slate-800 dark:text-slate-200 break-all">
+                      {autoUpdateStatus?.install_command ||
+                        "sudo bash /opt/affiliate-factory-os/services/intelligence-api/install-auto-update.sh"}
+                    </code>
+                  </div>
+
+                  {autoUpdateStatus?.history && autoUpdateStatus.history.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                        Últimas execuções na VM
+                      </div>
+                      <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                        {autoUpdateStatus.history.slice(0, 5).map((ev, idx) => (
+                          <div
+                            key={`${ev.timestamp_utc}-${idx}`}
+                            className="flex flex-wrap items-center justify-between gap-2 text-xs rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2"
+                          >
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  ev.outcome === "updated"
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : ev.outcome === "rolled_back"
+                                    ? "bg-rose-100 text-rose-800"
+                                    : "bg-amber-100 text-amber-800"
+                                }`}
+                              >
+                                {ev.outcome}
+                              </span>
+                              <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                                {ev.prev_commit} → {ev.target_commit}
+                              </span>
+                              <span className="text-slate-600 dark:text-slate-400">{ev.reason}</span>
+                            </div>
+                            <span className="text-[11px] text-slate-400 font-mono">
+                              {ev.timestamp_utc.replace("T", " ").replace("Z", " UTC")}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </section>
+
                 <section className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-6 sm:p-8 shadow-sm">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-2">
                     <div className="flex items-center gap-2.5">

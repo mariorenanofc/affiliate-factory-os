@@ -5802,6 +5802,72 @@ def get_ai_usage_endpoint() -> Dict[str, Any]:
     return summary
 
 
+@app.get("/api/system/auto-update/status")
+def get_auto_update_status_endpoint(request: Request) -> Dict[str, Any]:
+    _verify_admin_access(request)
+    cfg = get_all_settings()
+    paused = str(cfg.get("auto_update_paused") or "0").strip() == "1"
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*) AS c FROM scheduled_dispatches WHERE status = 'sending'"
+        ).fetchone()
+        sending_count = int((row["c"] if row else 0) or 0)
+    finally:
+        conn.close()
+    raw_hist = str(cfg.get("auto_update_history_json") or "[]").strip()
+    try:
+        history = json.loads(raw_hist)
+        if not isinstance(history, list):
+            history = []
+    except Exception:
+        history = []
+    return {
+        "paused": paused,
+        "sending_count": sending_count,
+        "can_apply": (not paused) and (sending_count == 0),
+        "history": history[:30],
+        "last_event": history[0] if history else None,
+        "install_command": "sudo bash /opt/affiliate-factory-os/services/intelligence-api/install-auto-update.sh",
+        "simulate_command": "sudo bash /opt/affiliate-factory-os/services/intelligence-api/auto-update-api.sh --simulate-broken",
+    }
+
+
+@app.post("/api/system/auto-update/toggle")
+def toggle_auto_update_endpoint(request: Request, payload: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
+    _verify_admin_access(request)
+    paused = bool(payload.get("paused"))
+    update_settings({"auto_update_paused": "1" if paused else "0"})
+    return get_auto_update_status_endpoint(request)
+
+
+@app.post("/api/system/auto-update/report")
+def report_auto_update_event_endpoint(request: Request, payload: Dict[str, Any] = Body(default={})) -> Dict[str, Any]:
+    _verify_admin_access(request)
+    cfg = get_all_settings(use_cache=False)
+    raw_hist = str(cfg.get("auto_update_history_json") or "[]").strip()
+    try:
+        history = json.loads(raw_hist)
+        if not isinstance(history, list):
+            history = []
+    except Exception:
+        history = []
+    entry = {
+        "timestamp_utc": str(payload.get("timestamp_utc") or utc_now_iso()),
+        "outcome": sanitizar_texto_livre(str(payload.get("outcome") or "unknown"), 30),
+        "prev_commit": sanitizar_texto_livre(str(payload.get("prev_commit") or ""), 40),
+        "target_commit": sanitizar_texto_livre(str(payload.get("target_commit") or ""), 40),
+        "reason": sanitizar_texto_livre(str(payload.get("reason") or ""), 300),
+        "local_health_ok": bool(payload.get("local_health_ok", False)),
+        "public_health_ok": bool(payload.get("public_health_ok", False)),
+        "duration_s": int(payload.get("duration_s") or 0),
+    }
+    history.insert(0, entry)
+    history = history[:30]
+    update_settings({"auto_update_history_json": json.dumps(history, ensure_ascii=False)})
+    return {"ok": True, "last_event": entry, "history_count": len(history)}
+
+
 @app.get("/api/copilot/state")
 def get_copilot_state(thread_id: Optional[int] = Query(default=None)) -> Dict[str, Any]:
     cfg = get_all_settings()
