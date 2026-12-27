@@ -1,8 +1,11 @@
 import json
 import os
+import queue
 import re
 import secrets
 import sqlite3
+import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -216,8 +219,10 @@ class _PgCursorWrapper:
 class _PgConnWrapper:
     """Wrapper compatível com sqlite3.Connection para PostgreSQL (Neon)."""
 
-    def __init__(self, conn: Any) -> None:
+    def __init__(self, conn: Any, pool: Optional["_PgConnectionPool"] = None) -> None:
         self._conn = conn
+        self._pool = pool
+        self._released = False
 
     def cursor(self) -> _PgCursorWrapper:
         return _PgCursorWrapper(self._conn.cursor(row_factory=dict_row))
@@ -233,7 +238,106 @@ class _PgConnWrapper:
         self._conn.rollback()
 
     def close(self) -> None:
-        self._conn.close()
+        if self._released:
+            return
+        self._released = True
+        if self._pool is not None:
+            self._pool.release(self._conn)
+        else:
+            self._conn.close()
+
+
+class _PgConnectionPool:
+    """Pool thread-safe leve para conexões Neon Postgres com fail-fast e reutilização."""
+
+    def __init__(self, db_url: str, max_size: int = 12) -> None:
+        self.db_url = db_url
+        self.max_size = max_size
+        self._idle: queue.LifoQueue[Any] = queue.LifoQueue(maxsize=max_size)
+        self._connect_timeout = max(2, int(os.environ.get("DB_CONNECT_TIMEOUT", "5") or 5))
+        self._stmt_timeout_ms = max(2000, int(os.environ.get("DB_STATEMENT_TIMEOUT_MS", "15000") or 15000))
+
+    def _open_raw(self) -> Any:
+        return psycopg.connect(
+            self.db_url,
+            row_factory=dict_row,
+            connect_timeout=self._connect_timeout,
+            options=f"-c statement_timeout={self._stmt_timeout_ms}",
+        )
+
+    def acquire(self) -> _PgConnWrapper:
+        while True:
+            try:
+                raw = self._idle.get_nowait()
+            except queue.Empty:
+                return _PgConnWrapper(self._open_raw(), pool=self)
+            try:
+                if getattr(raw, "closed", False) or getattr(raw, "broken", False):
+                    try:
+                        raw.close()
+                    except Exception:
+                        pass
+                    continue
+                return _PgConnWrapper(raw, pool=self)
+            except Exception:
+                continue
+
+    def release(self, raw: Any) -> None:
+        try:
+            if getattr(raw, "closed", False) or getattr(raw, "broken", False):
+                raw.close()
+                return
+            try:
+                raw.rollback()
+            except Exception:
+                try:
+                    raw.close()
+                except Exception:
+                    pass
+                return
+            try:
+                self._idle.put_nowait(raw)
+            except queue.Full:
+                raw.close()
+        except Exception:
+            pass
+
+    def close_all(self) -> None:
+        while True:
+            try:
+                raw = self._idle.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                raw.close()
+            except Exception:
+                pass
+
+
+_PG_POOL_LOCK = threading.Lock()
+_PG_POOL: Optional[_PgConnectionPool] = None
+
+
+def _get_pg_pool(db_url: str) -> _PgConnectionPool:
+    global _PG_POOL
+    if _PG_POOL is not None and _PG_POOL.db_url == db_url:
+        return _PG_POOL
+    with _PG_POOL_LOCK:
+        if _PG_POOL is not None and _PG_POOL.db_url != db_url:
+            _PG_POOL.close_all()
+            _PG_POOL = None
+        if _PG_POOL is None:
+            pool_size = max(4, min(20, int(os.environ.get("DB_POOL_SIZE", "12") or 12)))
+            _PG_POOL = _PgConnectionPool(db_url, max_size=pool_size)
+        return _PG_POOL
+
+
+def close_pg_pool() -> None:
+    global _PG_POOL
+    with _PG_POOL_LOCK:
+        if _PG_POOL is not None:
+            _PG_POOL.close_all()
+            _PG_POOL = None
 
 
 def utc_now_iso() -> str:
@@ -243,10 +347,9 @@ def utc_now_iso() -> str:
 def get_conn() -> Any:
     db_url = _get_database_url()
     if db_url and psycopg is not None:
-        raw_conn = psycopg.connect(db_url, row_factory=dict_row)
-        return _PgConnWrapper(raw_conn)
+        return _get_pg_pool(db_url).acquire()
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False, timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
@@ -1078,7 +1181,31 @@ def init_db() -> None:
     conn.close()
 
 
-def get_all_settings() -> Dict[str, str]:
+_SETTINGS_CACHE_LOCK = threading.Lock()
+_SETTINGS_CACHE: Dict[str, Any] = {"ts": 0.0, "db_url": "", "data": None}
+_SETTINGS_CACHE_TTL = 10.0
+
+
+def invalidate_settings_cache() -> None:
+    with _SETTINGS_CACHE_LOCK:
+        _SETTINGS_CACHE["ts"] = 0.0
+        _SETTINGS_CACHE["data"] = None
+
+
+def get_all_settings(use_cache: bool = True) -> Dict[str, str]:
+    db_url = _get_database_url()
+    use_pg_cache = use_cache and bool(db_url and psycopg is not None)
+    if use_pg_cache:
+        now_ts = time.monotonic()
+        with _SETTINGS_CACHE_LOCK:
+            cached = _SETTINGS_CACHE.get("data")
+            if (
+                cached is not None
+                and _SETTINGS_CACHE.get("db_url") == db_url
+                and (now_ts - float(_SETTINGS_CACHE.get("ts") or 0.0)) < _SETTINGS_CACHE_TTL
+            ):
+                return dict(cached)
+
     conn = get_conn()
     rows = conn.execute("SELECT key, value FROM settings").fetchall()
     conn.close()
@@ -1102,7 +1229,22 @@ def get_all_settings() -> Dict[str, str]:
             env_val = str(os.environ.get(env_name) or "").strip()
             if env_val:
                 result[cfg_key] = env_val
+    if use_pg_cache:
+        with _SETTINGS_CACHE_LOCK:
+            _SETTINGS_CACHE["ts"] = time.monotonic()
+            _SETTINGS_CACHE["db_url"] = db_url
+            _SETTINGS_CACHE["data"] = dict(result)
     return result
+
+
+def get_cached_settings_fast() -> Dict[str, str]:
+    """Retorna configurações em cache para /health sem abrir conexão com o banco."""
+    db_url = _get_database_url()
+    with _SETTINGS_CACHE_LOCK:
+        cached = _SETTINGS_CACHE.get("data")
+        if cached is not None and _SETTINGS_CACHE.get("db_url") == db_url:
+            return dict(cached)
+    return {}
 
 
 def update_settings(updates: Dict[str, str]) -> Dict[str, str]:
@@ -1129,4 +1271,5 @@ def update_settings(updates: Dict[str, str]) -> Dict[str, str]:
 
     conn.commit()
     conn.close()
-    return get_all_settings()
+    invalidate_settings_cache()
+    return get_all_settings(use_cache=False)

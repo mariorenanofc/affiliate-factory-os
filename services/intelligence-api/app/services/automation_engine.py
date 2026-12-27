@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -309,8 +310,58 @@ async def poll_telegram_links_once() -> Dict[str, Any]:
     return {"ok": True, "processed": processed}
 
 
+def _scheduler_housekeeping_sync(now_iso: str, cutoff_7d: str, cutoff_8d: str, in_business_window: bool) -> Tuple[List[int], List[Dict[str, Any]]]:
+    conn = get_conn()
+    try:
+        due_rows = (
+            conn.execute(
+                "SELECT id FROM scheduled_dispatches WHERE channel != 'whatsapp_queue' AND status = 'pending' AND scheduled_for <= ? LIMIT 10",
+                (now_iso,),
+            ).fetchall()
+            if in_business_window
+            else []
+        )
+        routines = conn.execute(
+            "SELECT id, cron_time, last_run_at FROM autopilot_routines WHERE is_active = 1"
+        ).fetchall()
+        conn.execute(
+            "DELETE FROM coupons WHERE is_featured = 0 AND expires_at = '' AND created_at < ?",
+            (cutoff_7d,),
+        )
+        conn.execute(
+            "DELETE FROM scheduled_dispatches WHERE status IN ('sent', 'failed', 'cancelled', 'expired') AND created_at < ?",
+            (cutoff_8d,),
+        )
+        conn.commit()
+        return [int(r["id"]) for r in due_rows], [dict(rt) for rt in routines]
+    finally:
+        conn.close()
+
+
+def _scheduler_daily_summary_sync(cfg_auto: Dict[str, str], today_date: str) -> None:
+    from app.database import update_settings
+    from app.services.dispatch_groups_service import build_daily_automation_summary
+
+    c_sum = get_conn()
+    try:
+        raw_w = str(cfg_auto.get("automation_last_autofill_warnings") or "[]")
+        try:
+            w_list = json.loads(raw_w)
+        except Exception:
+            w_list = []
+        summary = build_daily_automation_summary(c_sum, filter_warnings=w_list if isinstance(w_list, list) else [])
+    finally:
+        c_sum.close()
+    update_settings(
+        {
+            "automation_daily_summary_json": json.dumps(summary, ensure_ascii=False),
+            "automation_daily_summary_date": today_date,
+        }
+    )
+
+
 async def run_scheduler_tick() -> None:
-    """Ciclo leve executado a cada 60s no lifespan do FastAPI."""
+    """Ciclo leve executado a cada 60s no lifespan do FastAPI sem bloquear o event loop."""
     now_dt = datetime.now(timezone.utc)
     now_brt = datetime.now(BRASILIA_TZ)
     now_iso = now_dt.isoformat()
@@ -318,33 +369,11 @@ async def run_scheduler_tick() -> None:
     hhmm = now_brt.strftime("%H:%M")
     in_business_window = is_within_business_window(now_brt)
 
-    conn = get_conn()
-    due_rows = (
-        conn.execute(
-            "SELECT id FROM scheduled_dispatches WHERE channel != 'whatsapp_queue' AND status = 'pending' AND scheduled_for <= ? LIMIT 10",
-            (now_iso,),
-        ).fetchall()
-        if in_business_window
-        else []
-    )
-    routines = conn.execute(
-        "SELECT id, cron_time, last_run_at FROM autopilot_routines WHERE is_active = 1"
-    ).fetchall()
-
-    # Limpeza automática: cupons sem destaque/validade com +7 dias, envios com +48h e retenção de mídias
     cutoff_7d = (now_dt - timedelta(days=7)).isoformat()
-    cutoff_48h = (now_dt - timedelta(hours=48)).isoformat()
     cutoff_8d = (now_dt - timedelta(days=8)).isoformat()
-    conn.execute(
-        "DELETE FROM coupons WHERE is_featured = 0 AND expires_at = '' AND created_at < ?",
-        (cutoff_7d,),
+    due_ids, routines = await asyncio.to_thread(
+        _scheduler_housekeeping_sync, now_iso, cutoff_7d, cutoff_8d, in_business_window
     )
-    conn.execute(
-        "DELETE FROM scheduled_dispatches WHERE status IN ('sent', 'failed', 'cancelled', 'expired') AND created_at < ?",
-        (cutoff_8d,),
-    )
-    conn.commit()
-    conn.close()
 
     # Fase 2: Auto-preenchimento da grade a cada 15 min + Resumo Diário às 22h30 BRT
     try:
@@ -352,49 +381,51 @@ async def run_scheduler_tick() -> None:
         from app.services.dispatch_groups_service import (
             NICHE_EXPAND_KEYWORDS,
             auto_fill_all_dispatch_groups,
-            build_daily_automation_summary,
         )
-
         from app.services.offers_catalog import ensure_fresh_catalog_offers
 
-        cfg_auto = get_all_settings()
+        cfg_auto = await asyncio.to_thread(get_all_settings)
         if str(cfg_auto.get("automation_kill_switch") or "0") != "1" and (now_brt.minute % 15 == 0):
-            c_fill = get_conn()
-            sync_info = await ensure_fresh_catalog_offers(c_fill)
-            fill_res = auto_fill_all_dispatch_groups(c_fill, sync_error=str(sync_info.get("error") or ""))
+            def _run_autofill_sync(sync_err: str) -> Dict[str, Any]:
+                c_fill = get_conn()
+                try:
+                    return auto_fill_all_dispatch_groups(c_fill, sync_error=sync_err)
+                finally:
+                    c_fill.close()
+
+            c_sync = await asyncio.to_thread(get_conn)
+            try:
+                sync_info = await ensure_fresh_catalog_offers(c_sync)
+            finally:
+                await asyncio.to_thread(c_sync.close)
+
+            fill_res = await asyncio.to_thread(_run_autofill_sync, str(sync_info.get("error") or ""))
             if fill_res.get("warnings") and int(fill_res.get("total_enqueued") or 0) == 0:
-                sync_info = await ensure_fresh_catalog_offers(c_fill, niche_keywords=list(NICHE_EXPAND_KEYWORDS))
-                fill_res = auto_fill_all_dispatch_groups(c_fill, sync_error=str(sync_info.get("error") or ""))
-            c_fill.close()
+                c_sync2 = await asyncio.to_thread(get_conn)
+                try:
+                    sync_info = await ensure_fresh_catalog_offers(
+                        c_sync2, niche_keywords=list(NICHE_EXPAND_KEYWORDS)
+                    )
+                finally:
+                    await asyncio.to_thread(c_sync2.close)
+                fill_res = await asyncio.to_thread(_run_autofill_sync, str(sync_info.get("error") or ""))
             if fill_res.get("warnings"):
-                update_settings(
-                    {"automation_last_autofill_warnings": json.dumps(fill_res["warnings"], ensure_ascii=False)}
+                await asyncio.to_thread(
+                    update_settings,
+                    {"automation_last_autofill_warnings": json.dumps(fill_res["warnings"], ensure_ascii=False)},
                 )
         if hhmm == "22:30" and str(cfg_auto.get("automation_daily_summary_date") or "") != today_date:
-            c_sum = get_conn()
-            raw_w = str(cfg_auto.get("automation_last_autofill_warnings") or "[]")
-            try:
-                w_list = json.loads(raw_w)
-            except Exception:
-                w_list = []
-            summary = build_daily_automation_summary(c_sum, filter_warnings=w_list if isinstance(w_list, list) else [])
-            c_sum.close()
-            update_settings(
-                {
-                    "automation_daily_summary_json": json.dumps(summary, ensure_ascii=False),
-                    "automation_daily_summary_date": today_date,
-                }
-            )
+            await asyncio.to_thread(_scheduler_daily_summary_sync, cfg_auto, today_date)
     except Exception:
         pass
 
-    cleanup_old_media_files()
+    await asyncio.to_thread(cleanup_old_media_files)
 
-    for r in due_rows:
-        await execute_dispatch_item(int(r["id"]))
+    for did in due_ids:
+        await execute_dispatch_item(did)
 
     if in_business_window:
         for rt in routines:
-            last_run = str(rt["last_run_at"] or "")
-            if str(rt["cron_time"] or "") == hhmm and not last_run.startswith(today_date):
+            last_run = str(rt.get("last_run_at") or "")
+            if str(rt.get("cron_time") or "") == hhmm and not last_run.startswith(today_date):
                 await run_autopilot_routine(int(rt["id"]))

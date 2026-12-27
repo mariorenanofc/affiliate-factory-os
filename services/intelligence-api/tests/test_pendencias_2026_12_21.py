@@ -638,6 +638,61 @@ def test_task10_14_day_anti_repetition_excludes_by_id_and_normalized_url():
     assert pg_cur.rowcount == 1
 
 
+def test_task11_perf_pool_cors_cache_and_pagination() -> None:
+    reset_db()
+
+    # 1. /health leve retorna 200 sem erro
+    h = unauth_client.get("/health")
+    assert h.status_code == 200
+    assert h.json()["status"] == "online"
+
+    # 2. CORS preflight cache max-age=86400 reduz rajada de OPTIONS
+    opt = unauth_client.options(
+        "/api/products",
+        headers={
+            "Origin": "https://affiliatefactory.vercel.app",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert opt.status_code == 200
+    assert opt.headers.get("access-control-max-age") == "86400"
+
+    # 3. Paginação opcional em /api/products e /api/creatives preserva compatibilidade
+    prods_all = client.get("/api/products")
+    assert prods_all.status_code == 200
+    prods_page = client.get("/api/products?limit=1&offset=0")
+    assert prods_page.status_code == 200
+    assert len(prods_page.json()) <= 1
+    creatives_page = client.get("/api/creatives?limit=1&offset=0")
+    assert creatives_page.status_code == 200
+    assert len(creatives_page.json()) <= 1
+
+    # 4. _PgConnectionPool reutiliza conexão saudável e descarta conexão quebrada
+    class _FakeRawPgConn:
+        def __init__(self) -> None:
+            self.closed = False
+            self.broken = False
+            self.rollbacks = 0
+
+        def rollback(self) -> None:
+            self.rollbacks += 1
+
+        def close(self) -> None:
+            self.closed = True
+
+    pool = db_mod._PgConnectionPool("postgresql://fake", max_size=2)
+    raw1 = _FakeRawPgConn()
+    pool.release(raw1)
+    assert raw1.rollbacks == 1
+    wrapped = pool.acquire()
+    assert wrapped._conn is raw1
+    wrapped.close()
+    wrapped.close()  # idempotente
+    assert raw1.rollbacks == 2
+    pool.close_all()
+    assert raw1.closed is True
+
+
 if __name__ == "__main__":
     test_item8_agent_bridge_flow_and_auth()
     test_item1_register_published_seed_and_7d_dedupe()
@@ -651,4 +706,5 @@ if __name__ == "__main__":
     test_task9_autofill_syncs_discounted_catalog_and_explains_breakdown()
     test_task9_whatsapp_queue_never_auto_marked_sent_without_delivery_ack()
     test_task10_14_day_anti_repetition_excludes_by_id_and_normalized_url()
+    test_task11_perf_pool_cors_cache_and_pagination()
     print("ALL 21/12 PENDENCIAS TESTS PASSED!")

@@ -6,6 +6,7 @@ import os
 import random
 import re
 import shutil
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -19,9 +20,12 @@ from PIL import Image
 
 from app.database import (
     MEDIA_DIR,
+    close_pg_pool,
     get_all_settings,
+    get_cached_settings_fast,
     get_conn,
     init_db,
+    is_postgres,
     row_to_dict,
     update_settings,
     utc_now_iso,
@@ -205,6 +209,48 @@ def _shutdown_background_services() -> None:
     if _scheduler_task and not _scheduler_task.done():
         _scheduler_task.cancel()
     shutdown_ollama_if_spawned()
+    close_pg_pool()
+
+
+class _ResponseTTLCache:
+    """Cache curto em memória para endpoints de leitura do painel em produção (Postgres)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._store: Dict[str, Tuple[float, Any]] = {}
+
+    def get(self, key: str) -> Optional[Any]:
+        if not is_postgres():
+            return None
+        now = time.monotonic()
+        with self._lock:
+            entry = self._store.get(key)
+            if entry and entry[0] > now:
+                return entry[1]
+            if entry:
+                self._store.pop(key, None)
+        return None
+
+    def set(self, key: str, value: Any, ttl_seconds: float) -> None:
+        if not is_postgres():
+            return
+        with self._lock:
+            if len(self._store) > 128:
+                now = time.monotonic()
+                stale = [k for k, (exp, _) in self._store.items() if exp <= now]
+                for k in stale:
+                    self._store.pop(k, None)
+            self._store[key] = (time.monotonic() + ttl_seconds, value)
+
+    def invalidate_prefix(self, *prefixes: str) -> None:
+        with self._lock:
+            for k in list(self._store.keys()):
+                if any(k.startswith(p) for p in prefixes):
+                    self._store.pop(k, None)
+
+
+_API_READ_CACHE = _ResponseTTLCache()
+
 
 _raw_origins = os.environ.get(
     "ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
@@ -218,6 +264,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    max_age=86400,
 )
 
 app.mount("/media", StaticFiles(directory=str(MEDIA_DIR)), name="media")
@@ -245,15 +292,23 @@ def simulate_income_endpoint(req: IncomeSimulationRequest) -> Dict[str, Any]:
 @app.get("/health")
 @app.get("/api/health")
 def health_check() -> Dict[str, Any]:
-    cfg = get_all_settings()
+    cfg = get_cached_settings_fast()
+    if not cfg:
+        try:
+            cfg = get_all_settings()
+        except Exception:
+            cfg = {}
     return {
         "status": "online",
         "scheduler_enabled": is_scheduler_enabled(),
         "capabilities": {
-            "gemini_active": bool(cfg.get("gemini_api_key")),
-            "shopee_api_active": bool(cfg.get("shopee_app_id") and cfg.get("shopee_app_secret")),
-            "meli_token_active": bool(cfg.get("meli_access_token")),
-            "youtube_api_active": bool(cfg.get("youtube_api_key")),
+            "gemini_active": bool(cfg.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY")),
+            "shopee_api_active": bool(
+                (cfg.get("shopee_app_id") or os.environ.get("SHOPEE_APP_ID"))
+                and (cfg.get("shopee_app_secret") or os.environ.get("SHOPEE_APP_SECRET"))
+            ),
+            "meli_token_active": bool(cfg.get("meli_access_token") or os.environ.get("MELI_ACCESS_TOKEN")),
+            "youtube_api_active": bool(cfg.get("youtube_api_key") or os.environ.get("YOUTUBE_API_KEY")),
             "hybrid_mode": True,
         },
     }
@@ -313,7 +368,7 @@ async def copilot_jarvis_command(payload: Dict[str, Any]) -> Dict[str, Any]:
         ).fetchall()
     ]
 
-    cfg = get_all_settings()
+    cfg = await asyncio.to_thread(get_all_settings)
     cap = get_render_capacity_status()
     in_window = is_within_business_window()
     snapshot = {
@@ -423,7 +478,7 @@ async def copilot_neural_tts(payload: Dict[str, Any]) -> Response:
     if not clean:
         raise HTTPException(status_code=400, detail="Texto vazio para leitura.")
 
-    cfg = get_all_settings()
+    cfg = await asyncio.to_thread(get_all_settings)
     gemini_key = str(cfg.get("gemini_api_key") or "").strip()
 
     # 1. Voz nativa real do Gemini/Jarvis (Charon, Aoede, Fenrir, Kore, Leda, Orus, Puck, Zephyr)
@@ -496,6 +551,9 @@ async def copilot_neural_tts(payload: Dict[str, Any]) -> Response:
 
 @app.get("/api/dashboard/summary")
 def dashboard_summary() -> Dict[str, Any]:
+    cached = _API_READ_CACHE.get("dashboard:summary")
+    if cached is not None:
+        return cached
     conn = get_conn()
     prod_count = conn.execute("SELECT COUNT(*) as c FROM products").fetchone()["c"]
     approved_prods = conn.execute(
@@ -543,7 +601,7 @@ def dashboard_summary() -> Dict[str, Any]:
     seasonal = get_seasonal_intelligence()
     vitrine_pct = round((vitrine_count / prod_count) * 100) if prod_count > 0 else 80
 
-    return {
+    payload = {
         "metrics": {
             "total_products": prod_count,
             "compliant_products": approved_prods,
@@ -558,6 +616,8 @@ def dashboard_summary() -> Dict[str, Any]:
         },
         "seasonal_snapshot": seasonal,
     }
+    _API_READ_CACHE.set("dashboard:summary", payload, 10.0)
+    return payload
 
 
 @app.get("/api/metrics/reports")
@@ -565,8 +625,12 @@ def get_metrics_reports(period: str = Query(default="day")) -> Dict[str, Any]:
     """Relatório agregado por Dia, Mês ou Ano distinguindo publicados vs rascunhos."""
     from datetime import datetime, timedelta, timezone
 
-    brt_tz = timezone(timedelta(hours=-3))
     period_norm = period if period in {"day", "month", "year"} else "day"
+    cached = _API_READ_CACHE.get(f"metrics:reports:{period_norm}")
+    if cached is not None:
+        return cached
+
+    brt_tz = timezone(timedelta(hours=-3))
     conn = get_conn()
     rows = conn.execute(
         """
@@ -644,7 +708,7 @@ def get_metrics_reports(period: str = Query(default="day")) -> Dict[str, Any]:
 
     limit_n = 30 if period_norm == "day" else (12 if period_norm == "month" else 10)
     ordered = sorted(buckets.values(), key=lambda x: x["period_key"], reverse=True)[:limit_n]
-    return {
+    result = {
         "period": period_norm,
         "summary": {
             "published": tot_pub,
@@ -655,14 +719,21 @@ def get_metrics_reports(period: str = Query(default="day")) -> Dict[str, Any]:
         },
         "rows": ordered,
     }
+    _API_READ_CACHE.set(f"metrics:reports:{period_norm}", result, 15.0)
+    return result
 
 
 @app.get("/api/profiles")
 def list_profiles() -> List[Dict[str, Any]]:
+    cached = _API_READ_CACHE.get("profiles:all")
+    if cached is not None:
+        return cached
     conn = get_conn()
     rows = conn.execute("SELECT * FROM niche_profiles ORDER BY id ASC").fetchall()
     conn.close()
-    return [row_to_dict(r) for r in rows if r]
+    items = [row_to_dict(r) for r in rows if r]
+    _API_READ_CACHE.set("profiles:all", items, 15.0)
+    return items
 
 
 @app.post("/api/profiles")
@@ -712,7 +783,7 @@ async def get_live_radar(month: Optional[int] = Query(default=None)) -> Dict[str
     if cached and float(cached.get("expires_at", 0.0)) > now_ts and cached.get("payload"):
         return cached["payload"]
 
-    cfg = get_all_settings()
+    cfg = await asyncio.to_thread(get_all_settings)
     seasonal = get_seasonal_intelligence(month_override=month)
 
     g_trends, ml_trends, yt_virals, cross_hypes = await asyncio.gather(
@@ -736,7 +807,7 @@ async def get_live_radar(month: Optional[int] = Query(default=None)) -> Dict[str
 
 @app.post("/api/advisor/consult")
 async def consult_advisor_endpoint(req: AdvisorConsultRequest) -> Dict[str, Any]:
-    cfg = get_all_settings()
+    cfg = await asyncio.to_thread(get_all_settings)
     seasonal = get_seasonal_intelligence(month_override=req.month_override)
     g_trends, ml_trends = await asyncio.gather(
         fetch_google_trends_brazil(limit=6),
@@ -788,51 +859,63 @@ def _restore_expired_flash_sales(conn: Any) -> int:
 
 
 @app.get("/api/products")
-def list_products(niche_profile_id: Optional[int] = Query(default=None)) -> List[Dict[str, Any]]:
-    conn = get_conn()
-    _restore_expired_flash_sales(conn)
-    if niche_profile_id:
-        rows = conn.execute(
-            "SELECT * FROM products WHERE niche_profile_id = ? ORDER BY id DESC",
-            (niche_profile_id,),
-        ).fetchall()
-    else:
-        rows = conn.execute("SELECT * FROM products ORDER BY id DESC").fetchall()
-    conn.close()
-    items: List[Dict[str, Any]] = []
-    seen_keys: set[str] = set()
-    for r in rows:
-        d = row_to_dict(r)
-        if not d:
-            continue
-        title_str = str(d.get("title") or "").strip()
-        title_low = title_str.lower()
-        img_str = str(d.get("image_url") or "").strip()
-        price_val = float(d.get("price") or 0)
-        needs_review = (
-            not title_str
-            or title_low.startswith("produto capturado")
-            or title_low == "produto"
-            or price_val <= 0
-            or not img_str
-        )
-        dedup_key = (
-            str(d.get("affiliate_url") or "").strip().lower()
-            or str(d.get("original_url") or "").strip().lower()
-            or title_low
-        )
-        if dedup_key and dedup_key in seen_keys:
-            continue
-        if dedup_key:
-            seen_keys.add(dedup_key)
+def list_products(
+    niche_profile_id: Optional[int] = Query(default=None),
+    limit: Optional[int] = Query(default=None, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> List[Dict[str, Any]]:
+    cache_key = f"products:{niche_profile_id or 'all'}"
+    items = _API_READ_CACHE.get(cache_key)
+    if items is None:
+        conn = get_conn()
+        _restore_expired_flash_sales(conn)
+        if niche_profile_id:
+            rows = conn.execute(
+                "SELECT * FROM products WHERE niche_profile_id = ? ORDER BY id DESC",
+                (niche_profile_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM products ORDER BY id DESC").fetchall()
+        conn.close()
+        items = []
+        seen_keys: set[str] = set()
+        for r in rows:
+            d = row_to_dict(r)
+            if not d:
+                continue
+            title_str = str(d.get("title") or "").strip()
+            title_low = title_str.lower()
+            img_str = str(d.get("image_url") or "").strip()
+            price_val = float(d.get("price") or 0)
+            needs_review = (
+                not title_str
+                or title_low.startswith("produto capturado")
+                or title_low == "produto"
+                or price_val <= 0
+                or not img_str
+            )
+            dedup_key = (
+                str(d.get("affiliate_url") or "").strip().lower()
+                or str(d.get("original_url") or "").strip().lower()
+                or title_low
+            )
+            if dedup_key and dedup_key in seen_keys:
+                continue
+            if dedup_key:
+                seen_keys.add(dedup_key)
 
-        earnings = calculate_net_unit_earnings(price_val, float(d["commission_rate"]))
-        d["net_commission"] = earnings["net_commission"]
-        d["inss_discount"] = earnings["inss_discount"]
-        d["needs_review"] = needs_review
-        items.append(d)
+            earnings = calculate_net_unit_earnings(price_val, float(d["commission_rate"]))
+            d["net_commission"] = earnings["net_commission"]
+            d["inss_discount"] = earnings["inss_discount"]
+            d["needs_review"] = needs_review
+            items.append(d)
 
-    items.sort(key=lambda x: 1 if x.get("needs_review") else 0)
+        items.sort(key=lambda x: 1 if x.get("needs_review") else 0)
+        _API_READ_CACHE.set(cache_key, items, 10.0)
+    if limit is not None:
+        return items[offset : offset + limit]
+    if offset:
+        return items[offset:]
     return items
 
 
@@ -844,7 +927,7 @@ async def inspect_url_endpoint(req: UrlInspectRequest) -> Dict[str, Any]:
             status_code=400,
             detail="Cole um endereço válido começando com https:// da Shopee ou do Mercado Livre.",
         )
-    cfg = get_all_settings()
+    cfg = await asyncio.to_thread(get_all_settings)
     return await inspect_product_url(
         clean_u,
         commission_rate=req.commission_rate,
@@ -885,7 +968,7 @@ async def sync_offers_catalog_endpoint() -> Dict[str, Any]:
 
 @app.get("/api/products/shopee-discover")
 async def shopee_discover_endpoint(keyword: str = Query(default="organizador")) -> Dict[str, Any]:
-    cfg = get_all_settings()
+    cfg = await asyncio.to_thread(get_all_settings)
     app_id = cfg.get("shopee_app_id", "")
     app_secret = cfg.get("shopee_app_secret", "")
     if not app_id or not app_secret:
@@ -1940,7 +2023,7 @@ async def download_and_compress_video_url(request: Request, payload: Dict[str, A
     remix_mirror = bool(payload.get("remix_mirror", False))
     remix_mute_audio = bool(payload.get("remix_mute_audio", False))
 
-    cfg = get_all_settings()
+    cfg = await asyncio.to_thread(get_all_settings)
     try:
         res = await download_compress_and_store_video(
             url,
@@ -2120,51 +2203,74 @@ async def list_scheduled_dispatches(
         release_expired_locks,
     )
 
-    conn = get_conn()
-    release_expired_locks(conn)
-    expire_stale_dispatches(conn)
-    cfg = get_all_settings()
     if due_only:
-        rows = conn.execute(
-            """
-            SELECT * FROM scheduled_dispatches
-            WHERE profile_id = ? AND status = 'pending' AND channel = 'whatsapp_queue'
-            ORDER BY scheduled_for ASC, id ASC LIMIT 50
-            """,
-            (profile_id,),
-        ).fetchall()
-        antiban = get_whatsapp_antiban_status(conn)
-        conn.close()
-        due_items = [
-            item
-            for item in (enrich_dispatch_item(row_to_dict(r)) for r in rows if r is not None)
-            if item.get("status") == "pending" and item.get("is_due")
-        ]
-        due_items.sort(key=lambda x: (str(x.get("scheduled_for_utc") or ""), int(x.get("id") or 0)))
-        return {
-            "upcoming": due_items,
-            "failed": [],
-            "sent": [],
-            "counts": {
-                "pending_total": len(rows),
-                "pending_ready": len(rows),
-                "pending_approval": 0,
-                "sending": 0,
-                "failed_total": 0,
-                "sent_today": 0,
-            },
-            "antiban": antiban,
-            "kill_switch": str(cfg.get("automation_kill_switch") or "0") == "1",
-        }
+        def _load_due_only_sync() -> Dict[str, Any]:
+            conn = get_conn()
+            try:
+                release_expired_locks(conn)
+                expire_stale_dispatches(conn)
+                cfg = get_all_settings()
+                rows = conn.execute(
+                    """
+                    SELECT * FROM scheduled_dispatches
+                    WHERE profile_id = ? AND status = 'pending' AND channel = 'whatsapp_queue'
+                    ORDER BY scheduled_for ASC, id ASC LIMIT 50
+                    """,
+                    (profile_id,),
+                ).fetchall()
+                antiban = get_whatsapp_antiban_status(conn)
+            finally:
+                conn.close()
+            due_items = [
+                item
+                for item in (enrich_dispatch_item(row_to_dict(r)) for r in rows if r is not None)
+                if item.get("status") == "pending" and item.get("is_due")
+            ]
+            due_items.sort(key=lambda x: (str(x.get("scheduled_for_utc") or ""), int(x.get("id") or 0)))
+            return {
+                "upcoming": due_items,
+                "failed": [],
+                "sent": [],
+                "counts": {
+                    "pending_total": len(rows),
+                    "pending_ready": len(rows),
+                    "pending_approval": 0,
+                    "sending": 0,
+                    "failed_total": 0,
+                    "sent_today": 0,
+                },
+                "antiban": antiban,
+                "kill_switch": str(cfg.get("automation_kill_switch") or "0") == "1",
+            }
 
-    _restore_expired_flash_sales(conn)
-    await auto_heal_whatsapp_queue_async(conn, cfg)
-    rows = conn.execute(
-        "SELECT * FROM scheduled_dispatches WHERE profile_id = ? ORDER BY id DESC LIMIT 150",
-        (profile_id,),
-    ).fetchall()
-    antiban = get_whatsapp_antiban_status(conn)
-    conn.close()
+        return await asyncio.to_thread(_load_due_only_sync)
+
+    def _prepare_scheduler_sync() -> Tuple[Dict[str, str], List[Dict[str, Any]], Dict[str, Any]]:
+        conn = get_conn()
+        try:
+            release_expired_locks(conn)
+            expire_stale_dispatches(conn)
+            cfg_local = get_all_settings()
+            _restore_expired_flash_sales(conn)
+            return cfg_local, [], {}
+        finally:
+            conn.close()
+
+    cfg = await asyncio.to_thread(lambda: _prepare_scheduler_sync()[0])
+    conn_heal = await asyncio.to_thread(get_conn)
+    try:
+        await auto_heal_whatsapp_queue_async(conn_heal, cfg)
+        def _query_all_sync() -> Tuple[List[Any], Dict[str, Any]]:
+            rows_local = conn_heal.execute(
+                "SELECT * FROM scheduled_dispatches WHERE profile_id = ? ORDER BY id DESC LIMIT 150",
+                (profile_id,),
+            ).fetchall()
+            antiban_local = get_whatsapp_antiban_status(conn_heal)
+            return rows_local, antiban_local
+
+        rows, antiban = await asyncio.to_thread(_query_all_sync)
+    finally:
+        await asyncio.to_thread(conn_heal.close)
 
     from datetime import timezone
     from app.services.scheduler_service import SP_TZ, now_utc, parse_iso_utc
@@ -2858,7 +2964,7 @@ async def whatsapp_worker_status(request: Request) -> Dict[str, Any]:
         except Exception:
             live_data = None
 
-    cfg = get_all_settings()
+    cfg = await asyncio.to_thread(get_all_settings)
     state = str((live_data or {}).get("state") or cfg.get("wa_worker_state") or "not_configured")
     phone = str((live_data or {}).get("phone") or cfg.get("wa_worker_phone") or "")
     qr_url = str((live_data or {}).get("qr_data_url") or cfg.get("wa_worker_qr_data_url") or "")
@@ -3451,7 +3557,7 @@ async def run_autopilot_routine_now(routine_id: int) -> Dict[str, Any]:
 async def test_telegram_connection() -> Dict[str, Any]:
     from app.services.automation_engine import send_telegram_message, telegram_get_me
 
-    cfg = get_all_settings()
+    cfg = await asyncio.to_thread(get_all_settings)
     token = cfg.get("telegram_bot_token", "")
     me = await telegram_get_me(token)
     if not me.get("ok"):
@@ -3814,7 +3920,7 @@ async def process_monitored_message(payload: Dict[str, Any]) -> Dict[str, Any]:
     if not links:
         raise HTTPException(status_code=400, detail="Nenhum link encontrado na mensagem.")
 
-    cfg = get_all_settings()
+    cfg = await asyncio.to_thread(get_all_settings)
     target_url = links[0]
     info = await inspect_product_url(
         target_url,
@@ -4003,21 +4109,32 @@ def get_public_site_extras(profile_id: int = Query(default=1)) -> Dict[str, Any]
 
 
 @app.get("/api/creatives")
-def list_creatives() -> List[Dict[str, Any]]:
-    conn = get_conn()
-    rows = conn.execute(
-        """
-        SELECT c.*, p.title as product_title, p.platform as product_platform,
-               p.affiliate_url as product_affiliate_url, p.price as product_price,
-               p.commission_rate as product_commission_rate, p.in_vitrine as product_in_vitrine,
-               p.blue_ocean_score as product_score, p.image_url as product_image_url
-        FROM creative_jobs c
-        JOIN products p ON p.id = c.product_id
-        ORDER BY c.id DESC
-        """
-    ).fetchall()
-    conn.close()
-    return [row_to_dict(r) for r in rows if r]
+def list_creatives(
+    limit: Optional[int] = Query(default=None, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> List[Dict[str, Any]]:
+    items = _API_READ_CACHE.get("creatives:all")
+    if items is None:
+        conn = get_conn()
+        rows = conn.execute(
+            """
+            SELECT c.*, p.title as product_title, p.platform as product_platform,
+                   p.affiliate_url as product_affiliate_url, p.price as product_price,
+                   p.commission_rate as product_commission_rate, p.in_vitrine as product_in_vitrine,
+                   p.blue_ocean_score as product_score, p.image_url as product_image_url
+            FROM creative_jobs c
+            JOIN products p ON p.id = c.product_id
+            ORDER BY c.id DESC
+            """
+        ).fetchall()
+        conn.close()
+        items = [row_to_dict(r) for r in rows if r]
+        _API_READ_CACHE.set("creatives:all", items, 10.0)
+    if limit is not None:
+        return items[offset : offset + limit]
+    if offset:
+        return items[offset:]
+    return items
 
 
 def _load_narration_lessons(cfg: Dict[str, str]) -> List[Dict[str, str]]:
@@ -4053,7 +4170,7 @@ def _save_narration_lesson(category: str, product_title: str, feedback: str) -> 
 
 @app.post("/api/creatives/preview-script")
 async def preview_creative_script_endpoint(req: PreviewScriptRequest) -> Dict[str, Any]:
-    cfg = get_all_settings()
+    cfg = await asyncio.to_thread(get_all_settings)
     conn = get_conn()
     prod_row = conn.execute("SELECT * FROM products WHERE id = ?", (req.product_id,)).fetchone()
     if not prod_row:
@@ -4072,7 +4189,7 @@ async def preview_creative_script_endpoint(req: PreviewScriptRequest) -> Dict[st
             str(product.get("title") or ""),
             req.feedback_reason,
         )
-        cfg = get_all_settings()
+        cfg = await asyncio.to_thread(get_all_settings)
 
     lessons = _load_narration_lessons(cfg)
     cat_low = str(product.get("category") or "").lower()
@@ -4114,7 +4231,7 @@ async def preview_creative_script_endpoint(req: PreviewScriptRequest) -> Dict[st
 async def generate_creative_endpoint(request: Request, req: GenerateCreativeRequest) -> Dict[str, Any]:
     if req.render_video:
         _verify_worker_or_admin_token(request)
-    cfg = get_all_settings()
+    cfg = await asyncio.to_thread(get_all_settings)
     conn = get_conn()
     prod_row = conn.execute("SELECT * FROM products WHERE id = ?", (req.product_id,)).fetchone()
     if not prod_row:
@@ -4414,7 +4531,7 @@ async def remix_viral_video_endpoint(
     Recria um vídeo 100% inédito e autoral usando um vídeo viral (arquivo local OU link)
     como referência de ritmo/câmera + a foto oficial do produto (preservando cor, formato e rótulo fiéis).
     """
-    cfg = get_all_settings()
+    cfg = await asyncio.to_thread(get_all_settings)
     conn = get_conn()
     prod_row = conn.execute("SELECT * FROM products WHERE id = ?", (product_id,)).fetchone()
     if not prod_row:
@@ -4608,6 +4725,7 @@ def save_settings_endpoint(request: Request, req: SettingsUpdateRequest) -> Dict
     _verify_admin_access(request)
     payload = {k: v for k, v in req.model_dump().items() if v is not None and not str(v).startswith("••••")}
     update_settings(payload)
+    _API_READ_CACHE.invalidate_prefix("dashboard:", "system:")
     return read_settings_masked()
 
 
@@ -5159,7 +5277,7 @@ async def create_creative_variation(request: Request, job_id: int, req: Creative
     troca o ângulo e o gancho dos primeiros 3s (evitando repetir o gancho anterior)
     e sintetiza nova locução dinâmica + MP4 9:16.
     """
-    cfg = get_all_settings()
+    cfg = await asyncio.to_thread(get_all_settings)
     conn = get_conn()
     old_job = conn.execute("SELECT * FROM creative_jobs WHERE id = ?", (job_id,)).fetchone()
     if not old_job:
@@ -5385,7 +5503,7 @@ def setup_status_endpoint() -> Dict[str, Any]:
 @app.post("/api/setup/verify")
 async def verify_key_endpoint(req: VerifyKeyRequest) -> Dict[str, Any]:
     """Testa de verdade a chave informada (ou a já salva, se o campo veio vazio/mascarado)."""
-    cfg = get_all_settings()
+    cfg = await asyncio.to_thread(get_all_settings)
 
     def pick(sent: Optional[str], saved_key: str) -> str:
         if sent and not sent.startswith("••••"):
@@ -5434,7 +5552,7 @@ async def get_conversion_report() -> Dict[str, Any]:
     import time
     import httpx
 
-    cfg = get_all_settings()
+    cfg = await asyncio.to_thread(get_all_settings)
     conn = get_conn()
     prod_rows = conn.execute("SELECT price, commission_rate, compliance_status FROM products").fetchall()
     job_rows = conn.execute("SELECT status, render_engine FROM creative_jobs").fetchall()
@@ -5663,7 +5781,12 @@ def _load_copilot_messages(thread_id: Optional[int] = None, limit: int = 50) -> 
 
 @app.get("/api/system/ai-usage")
 def get_ai_usage_endpoint() -> Dict[str, Any]:
-    return get_ai_usage_summary(get_all_settings())
+    cached = _API_READ_CACHE.get("system:ai_usage")
+    if cached is not None:
+        return cached
+    summary = get_ai_usage_summary(get_all_settings())
+    _API_READ_CACHE.set("system:ai_usage", summary, 15.0)
+    return summary
 
 
 @app.get("/api/copilot/state")
@@ -5730,7 +5853,7 @@ def update_copilot_preferences_endpoint(
 
 @app.post("/api/copilot/chat")
 async def copilot_chat_endpoint(req: CopilotChatRequest) -> Dict[str, Any]:
-    cfg = get_all_settings()
+    cfg = await asyncio.to_thread(get_all_settings)
     memory = get_copilot_memory(cfg)
     active_tid = _resolve_thread_id(req.thread_id)
     msgs, last_candidates = _load_copilot_messages(active_tid)
@@ -6053,7 +6176,7 @@ async def _run_daily_autopilot_scout(force_refresh: bool = False) -> Dict[str, A
 
     brt_tz = timezone(timedelta(hours=-3))
     today_str = datetime.now(brt_tz).date().isoformat()
-    cfg = get_all_settings()
+    cfg = await asyncio.to_thread(get_all_settings)
 
     if not force_refresh and cfg.get("daily_autopilot_cache"):
         try:
