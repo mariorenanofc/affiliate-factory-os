@@ -37,7 +37,9 @@ let socketStarting = false;
 let qrHeartbeatTimer = null;
 let groupsCache = [];
 let groupsCachedAt = 0;
+let lastGroupsAttemptAt = 0;
 let refreshGroupsPromise = null;
+const pendingMessageStatuses = new Map();
 
 function safeEqual(a, b) {
   if (!a || !b) return false;
@@ -57,30 +59,48 @@ function normalizeText(s) {
 
 async function refreshGroupsList(force = false) {
   if (!sock || connectionState !== "connected") return [];
-  if (!force && groupsCache.length > 0 && Date.now() - groupsCachedAt < 15000) {
+  const now = Date.now();
+  if (!force && groupsCache.length > 0 && now - groupsCachedAt < 300000) {
+    return groupsCache;
+  }
+  if (force && groupsCache.length > 0 && now - lastGroupsAttemptAt < 30000) {
     return groupsCache;
   }
   if (refreshGroupsPromise) {
     return refreshGroupsPromise;
   }
+  lastGroupsAttemptAt = now;
   refreshGroupsPromise = (async () => {
     try {
       const myNum = String(sock.user?.id || "").split(":")[0].split("@")[0];
+      const myLid = String(sock.user?.lid || "").split(":")[0].split("@")[0];
       const all = await sock.groupFetchAllParticipating();
       groupsCache = Object.values(all || {}).map((g) => {
         const parts = Array.isArray(g.participants) ? g.participants : [];
-        const me = parts.find((p) => String(p.id || "").split(":")[0].split("@")[0] === myNum);
+        const me = parts.find((p) => {
+          const pId = String(p.id || "").split(":")[0].split("@")[0];
+          const pPhone = String(p.phoneNumber || "").split(":")[0].split("@")[0];
+          return (myNum && (pId === myNum || pPhone === myNum)) || (myLid && pId === myLid);
+        });
         const isAdmin = Boolean(me && (me.admin === "admin" || me.admin === "superadmin"));
+        const announce = Boolean(g.announce);
         return {
           jid: g.id,
           subject: g.subject || "",
           participants: parts.length,
           is_admin: isAdmin,
+          announce,
+          member_found: Boolean(me),
         };
       });
       groupsCachedAt = Date.now();
+      if (lastError.startsWith("Erro ao listar grupos:")) {
+        lastError = "";
+      }
     } catch (err) {
-      lastError = `Erro ao listar grupos: ${err.message}`;
+      if (!groupsCache.length || !String(err.message || "").includes("rate-overlimit")) {
+        lastError = `Erro ao listar grupos: ${err.message}`;
+      }
     } finally {
       refreshGroupsPromise = null;
     }
@@ -265,6 +285,12 @@ async function processDueQueueOnce() {
       if (!imgBuf) {
         throw new Error("Imagem obrigatória ausente para disparo no grupo.");
       }
+      const targetMeta = groupsCache.find((g) => g.jid === groupJid);
+      if (targetMeta && targetMeta.announce && targetMeta.member_found && !targetMeta.is_admin) {
+        throw new Error(
+          `Grupo '${targetMeta.subject}' permite apenas administradores enviarem mensagens e o número conectado (${connectedPhone || "worker"}) não é admin.`
+        );
+      }
       const sentMsg = await sock.sendMessage(groupJid, {
         image: imgBuf,
         caption: dueItem.payload_text,
@@ -272,6 +298,24 @@ async function processDueQueueOnce() {
       if (!sentMsg || !sentMsg.key || !sentMsg.key.id) {
         throw new Error("WhatsApp não retornou ID de confirmação da mensagem.");
       }
+      // Aguarda breve janela de confirmação/rejeição do servidor (messages.update)
+      const msgId = sentMsg.key.id;
+      const deadline = Date.now() + 4500;
+      while (Date.now() < deadline) {
+        const st = pendingMessageStatuses.get(msgId);
+        if (st === 0) {
+          pendingMessageStatuses.delete(msgId);
+          throw new Error(
+            "WhatsApp rejeitou a entrega da mensagem no grupo (status ERROR — verifique se o número conectado é admin do grupo)."
+          );
+        }
+        if (typeof st === "number" && st >= 2) {
+          pendingMessageStatuses.delete(msgId);
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      pendingMessageStatuses.delete(msgId);
       console.log(`[whatsapp-worker] Item #${dueItem.id} enviado para ${groupJid} (msg_id=${sentMsg.key.id})`);
 
       // 3. Confirma envio com dono do claim e ID real da mensagem no WhatsApp
@@ -365,6 +409,17 @@ async function startWhatsAppSocket() {
     sock = nextSock;
 
     nextSock.ev.on("creds.update", saveCreds);
+
+    nextSock.ev.on("messages.update", (updates) => {
+      if (sock !== nextSock || !Array.isArray(updates)) return;
+      for (const u of updates) {
+        const id = u?.key?.id;
+        const st = u?.update?.status;
+        if (id && typeof st === "number") {
+          pendingMessageStatuses.set(id, st);
+        }
+      }
+    });
 
     nextSock.ev.on("connection.update", async (update) => {
       if (sock !== nextSock) return;

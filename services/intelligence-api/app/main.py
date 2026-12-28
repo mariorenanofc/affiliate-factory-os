@@ -3045,7 +3045,7 @@ async def whatsapp_worker_groups(request: Request) -> Dict[str, Any]:
 
     try:
         headers = {"X-Worker-Token": wa_secret} if wa_secret else {}
-        async with httpx.AsyncClient(timeout=4.0) as client_http:
+        async with httpx.AsyncClient(timeout=8.0) as client_http:
             r = await client_http.get(f"{wa_url}/groups", headers=headers)
         data = r.json() if r.content else {}
         if r.status_code == 200:
@@ -3057,13 +3057,13 @@ async def whatsapp_worker_groups(request: Request) -> Dict[str, Any]:
             "groups": [],
         }
     except Exception as err:
-        raw_hb = str(get_all_settings().get("whatsapp_worker_heartbeat_json") or "{}")
+        cfg = await asyncio.to_thread(get_all_settings)
+        raw_groups = str(cfg.get("wa_worker_groups_json") or "[]")
         try:
-            hb = json.loads(raw_hb)
+            hb_groups = json.loads(raw_groups)
         except Exception:
-            hb = {}
-        hb_groups = hb.get("groups") if isinstance(hb, dict) else None
-        if isinstance(hb_groups, list) and hb_groups and str(hb.get("state") or "") == "connected":
+            hb_groups = []
+        if isinstance(hb_groups, list) and hb_groups and str(cfg.get("wa_worker_state") or "") == "connected":
             return {
                 "ok": True,
                 "connected": True,
