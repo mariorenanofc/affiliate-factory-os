@@ -143,13 +143,28 @@ def test_item1_register_published_seed_and_7d_dedupe():
     assert len(sched["sent"]) == 1
     assert sched["sent"][0]["origin"] == "manual_direct"
 
-    # Tentar agendar o mesmo link em schedule_dispatch bloqueia por dedupe 7d
+    # Tentar agendar um link publicado recentemente (< 7d) em schedule_dispatch bloqueia por dedupe 7d
+    from datetime import datetime, timedelta, timezone
+    recent_pub_iso = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    res_recent = client.post(
+        "/api/scheduler/register-published",
+        json={
+            "channel": "whatsapp_queue",
+            "target_group": "Achadinhos & Ofertas VIP",
+            "payload_text": "Produto Teste Dedupe Recente R$ 35,00",
+            "product_url": "https://meli.la/teste7d",
+            "published_at": recent_pub_iso,
+            "source": "manual_direct",
+            "idempotency_key": "pub-recent-dedupe-test",
+        },
+    )
+    assert res_recent.status_code == 200
     dup_sched = client.post(
         "/api/scheduler",
         json={
             "channel": "whatsapp_queue",
             "target_group": "Achadinhos & Ofertas VIP",
-            "payload_text": "Outro texto com https://meli.la/2r249Ds",
+            "payload_text": "Outro texto com https://meli.la/teste7d",
             "scheduled_for": "2099-01-01T15:00:00-03:00",
         },
     )

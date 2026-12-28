@@ -254,6 +254,19 @@ class _ResponseTTLCache:
 
 
 _API_READ_CACHE = _ResponseTTLCache()
+_SCHEDULER_MAINT_LOCK = threading.Lock()
+_SCHEDULER_MAINT_LAST_TS = 0.0
+_SCHEDULER_HEAL_LAST_TS = 0.0
+
+
+def _should_run_scheduler_maint(min_interval_sec: float = 60.0) -> bool:
+    global _SCHEDULER_MAINT_LAST_TS
+    now_ts = time.time()
+    with _SCHEDULER_MAINT_LOCK:
+        if now_ts - _SCHEDULER_MAINT_LAST_TS < min_interval_sec:
+            return False
+        _SCHEDULER_MAINT_LAST_TS = now_ts
+        return True
 
 
 _raw_origins = os.environ.get(
@@ -2221,6 +2234,7 @@ async def list_scheduled_dispatches(
     profile_id: int = Query(default=1),
     due_only: bool = Query(default=False),
 ) -> Dict[str, Any]:
+    global _SCHEDULER_HEAL_LAST_TS
     from app.services.dispatch_groups_service import expire_stale_dispatches
     from app.services.scheduler_service import (
         auto_heal_whatsapp_queue_async,
@@ -2234,7 +2248,8 @@ async def list_scheduled_dispatches(
             conn = get_conn()
             try:
                 release_expired_locks(conn)
-                expire_stale_dispatches(conn)
+                if _should_run_scheduler_maint(60.0):
+                    expire_stale_dispatches(conn)
                 cfg = get_all_settings()
                 rows = conn.execute(
                     """
@@ -2271,21 +2286,33 @@ async def list_scheduled_dispatches(
 
         return await asyncio.to_thread(_load_due_only_sync)
 
-    def _prepare_scheduler_sync() -> Tuple[Dict[str, str], List[Dict[str, Any]], Dict[str, Any]]:
+    run_maint = _should_run_scheduler_maint(60.0)
+
+    def _prepare_scheduler_sync() -> Dict[str, str]:
+        cfg_local = get_all_settings()
         conn = get_conn()
         try:
             release_expired_locks(conn)
-            expire_stale_dispatches(conn)
-            cfg_local = get_all_settings()
-            _restore_expired_flash_sales(conn)
-            return cfg_local, [], {}
+            if run_maint:
+                expire_stale_dispatches(conn)
+                _restore_expired_flash_sales(conn)
         finally:
             conn.close()
+        return cfg_local
 
-    cfg = await asyncio.to_thread(lambda: _prepare_scheduler_sync()[0])
+    cfg = await asyncio.to_thread(_prepare_scheduler_sync)
+    now_heal_ts = time.time()
+    should_heal = (now_heal_ts - _SCHEDULER_HEAL_LAST_TS) >= 180.0
+    if should_heal:
+        _SCHEDULER_HEAL_LAST_TS = now_heal_ts
+
     conn_heal = await asyncio.to_thread(get_conn)
     try:
-        await auto_heal_whatsapp_queue_async(conn_heal, cfg)
+        if should_heal:
+            try:
+                await asyncio.wait_for(auto_heal_whatsapp_queue_async(conn_heal, cfg), timeout=4.0)
+            except Exception:
+                pass
         def _query_all_sync() -> Tuple[List[Any], Dict[str, Any]]:
             rows_local = conn_heal.execute(
                 "SELECT * FROM scheduled_dispatches WHERE profile_id = ? ORDER BY id DESC LIMIT 150",
@@ -3115,6 +3142,10 @@ async def whatsapp_worker_action(request: Request, payload: Dict[str, Any]) -> D
 @app.get("/api/dispatch-groups")
 def list_dispatch_groups(request: Request, profile_id: int = Query(default=1)) -> Dict[str, Any]:
     _verify_admin_access(request)
+    cache_key = f"dispatch_groups:{profile_id}"
+    cached = _API_READ_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
     from app.services.dispatch_groups_service import (
         ALLOWED_TEMPLATE_VARS,
         DISPATCH_PRESETS,
@@ -3123,7 +3154,8 @@ def list_dispatch_groups(request: Request, profile_id: int = Query(default=1)) -
     )
 
     conn = get_conn()
-    expire_stale_dispatches(conn)
+    if _should_run_scheduler_maint(60.0):
+        expire_stale_dispatches(conn)
     rows = conn.execute(
         "SELECT * FROM dispatch_groups WHERE profile_id = ? ORDER BY id DESC",
         (profile_id,),
@@ -3131,12 +3163,14 @@ def list_dispatch_groups(request: Request, profile_id: int = Query(default=1)) -
     items = [serialize_dispatch_group(r, conn) for r in rows]
     conn.close()
     cfg = get_all_settings()
-    return {
+    result = {
         "items": items,
         "presets": DISPATCH_PRESETS,
         "allowed_template_vars": list(ALLOWED_TEMPLATE_VARS),
         "kill_switch": str(cfg.get("automation_kill_switch") or "0") == "1",
     }
+    _API_READ_CACHE.set(cache_key, result, 8.0)
+    return result
 
 
 @app.post("/api/dispatch-groups")
@@ -3327,6 +3361,7 @@ def clear_dispatch_group_queue(request: Request, group_id: int) -> Dict[str, Any
     removed = cur.rowcount
     conn.commit()
     conn.close()
+    _API_READ_CACHE.invalidate_prefix("scheduler:", "dispatch_groups:")
     return {"ok": True, "removed": removed}
 
 
@@ -3337,6 +3372,7 @@ def delete_dispatch_group(request: Request, group_id: int) -> Dict[str, Any]:
     conn.execute("DELETE FROM dispatch_groups WHERE id = ?", (group_id,))
     conn.commit()
     conn.close()
+    _API_READ_CACHE.invalidate_prefix("scheduler:", "dispatch_groups:")
     return {"ok": True, "id": group_id}
 
 
@@ -3509,6 +3545,7 @@ def delete_scheduled_dispatch(request: Request, dispatch_id: int) -> Dict[str, A
     conn.execute("DELETE FROM scheduled_dispatches WHERE id = ?", (dispatch_id,))
     conn.commit()
     conn.close()
+    _API_READ_CACHE.invalidate_prefix("scheduler:", "dispatch_groups:")
     return {"deleted": dispatch_id}
 
 
@@ -5622,21 +5659,32 @@ async def get_conversion_report() -> Dict[str, Any]:
     import time
     import httpx
 
+    cached_conv = _API_READ_CACHE.get("shopee:conversion_report")
+    if cached_conv is not None:
+        return cached_conv
+
     cfg = await asyncio.to_thread(get_all_settings)
-    conn = get_conn()
-    prod_rows = conn.execute("SELECT price, commission_rate, compliance_status FROM products").fetchall()
-    job_rows = conn.execute("SELECT status, render_engine FROM creative_jobs").fetchall()
-    top_rows = conn.execute(
-        """
-        SELECT c.id, c.hook, c.render_engine, COALESCE(c.views_count, 0) as views_count,
-               COALESCE(c.sales_count, 0) as sales_count, p.title as product_title, p.category as category
-        FROM creative_jobs c
-        JOIN products p ON p.id = c.product_id
-        ORDER BY COALESCE(c.sales_count, 0) DESC, COALESCE(c.views_count, 0) DESC, c.id DESC
-        LIMIT 3
-        """
-    ).fetchall()
-    conn.close()
+
+    def _load_conv_rows_sync() -> Tuple[List[Any], List[Any], List[Any]]:
+        conn = get_conn()
+        try:
+            p_rows = conn.execute("SELECT price, commission_rate, compliance_status FROM products").fetchall()
+            j_rows = conn.execute("SELECT status, render_engine FROM creative_jobs").fetchall()
+            t_rows = conn.execute(
+                """
+                SELECT c.id, c.hook, c.render_engine, COALESCE(c.views_count, 0) as views_count,
+                       COALESCE(c.sales_count, 0) as sales_count, p.title as product_title, p.category as category
+                FROM creative_jobs c
+                JOIN products p ON p.id = c.product_id
+                ORDER BY COALESCE(c.sales_count, 0) DESC, COALESCE(c.views_count, 0) DESC, c.id DESC
+                LIMIT 3
+                """
+            ).fetchall()
+            return p_rows, j_rows, t_rows
+        finally:
+            conn.close()
+
+    prod_rows, job_rows, top_rows = await asyncio.to_thread(_load_conv_rows_sync)
     top_performers = [row_to_dict(r) for r in top_rows if r]
 
     total_products = len(prod_rows)
@@ -6323,9 +6371,15 @@ async def _run_daily_autopilot_scout(force_refresh: bool = False) -> Dict[str, A
             pass
 
     memory = get_copilot_memory(cfg)
-    conn = get_conn()
-    existing_rows = conn.execute("SELECT id, title, original_url FROM products ORDER BY id DESC").fetchall()
-    conn.close()
+
+    def _load_existing_titles_sync() -> List[Any]:
+        conn = get_conn()
+        try:
+            return conn.execute("SELECT id, title, original_url FROM products ORDER BY id DESC").fetchall()
+        finally:
+            conn.close()
+
+    existing_rows = await asyncio.to_thread(_load_existing_titles_sync)
     existing_titles = {str(r["title"] or "").strip().lower()[:40] for r in existing_rows}
 
     previous_pick_title = ""

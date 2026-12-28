@@ -600,6 +600,45 @@ export default function AffiliateGuidedCockpit() {
     void apiFetch<typeof dailyAutopilot>("/api/autopilot/today")
       .then((r) => setDailyAutopilot(r))
       .catch(() => null);
+    void apiFetch<WeeklyPlanResponse>("/api/advisor/weekly-plan")
+      .then((r) => setWeeklyPlan(r))
+      .catch(() => null);
+    void apiFetch<{ preferences: CopilotPreferences }>("/api/copilot/state")
+      .then((r) => {
+        if (r?.preferences) {
+          setCopilotPrefs(r.preferences);
+          const vr = r.preferences.preferred_voice_rate;
+          if (vr === "+6%" || vr === "+10%" || vr === "+0%") {
+            setSelectedVoiceRate(vr);
+          }
+        }
+      })
+      .catch(() => null);
+    void apiFetch<AiUsageSummary>("/api/system/ai-usage")
+      .then((r) => setAiUsage(r))
+      .catch(() => null);
+    void apiFetch<{
+      period: string;
+      summary: { published: number; drafts: number; views: number; sales: number; est_commission: number };
+      rows: Array<{ period_key: string; published: number; drafts: number; views: number; sales: number; est_commission: number }>;
+    }>(`/api/metrics/reports?period=${reportPeriod}`)
+      .then((r) => setPeriodReport(r))
+      .catch(() => null);
+    void apiFetch<{
+      sent?: Array<{ channel?: string; product_id?: number | null }>;
+    }>("/api/scheduler")
+      .then((schedulerRes) => {
+        if (schedulerRes?.sent) {
+          const sentSet = new Set<number>();
+          for (const item of schedulerRes.sent) {
+            if (item.channel === "whatsapp_queue" && item.product_id) {
+              sentSet.add(item.product_id);
+            }
+          }
+          setWhatsappSentProductIds(sentSet);
+        }
+      })
+      .catch(() => null);
 
     try {
       const [
@@ -611,11 +650,6 @@ export default function AffiliateGuidedCockpit() {
         rulesRes,
         settingsRes,
         setupRes,
-        weeklyRes,
-        copilotStateRes,
-        aiUsageRes,
-        periodReportRes,
-        schedulerRes,
       ] = await Promise.all([
         apiFetch<HealthResponse>("/api/health"),
         apiFetch<DashboardSummaryResponse>("/api/dashboard/summary"),
@@ -629,44 +663,10 @@ export default function AffiliateGuidedCockpit() {
         apiFetch<BusinessRulesBundleResponse>("/api/business-rules"),
         apiFetch<SystemSettings>("/api/settings"),
         apiFetch<SetupStatus>("/api/setup/status"),
-        apiFetch<WeeklyPlanResponse>("/api/advisor/weekly-plan").catch(
-          () => null
-        ),
-        apiFetch<{ preferences: CopilotPreferences }>("/api/copilot/state").catch(
-          () => null
-        ),
-        apiFetch<AiUsageSummary>("/api/system/ai-usage").catch(() => null),
-        apiFetch<{
-          period: string;
-          summary: { published: number; drafts: number; views: number; sales: number; est_commission: number };
-          rows: Array<{ period_key: string; published: number; drafts: number; views: number; sales: number; est_commission: number }>;
-        }>(`/api/metrics/reports?period=${reportPeriod}`).catch(() => null),
-        apiFetch<{
-          sent?: Array<{ channel?: string; product_id?: number | null }>;
-        }>("/api/scheduler").catch(() => null),
       ]);
 
       setApiOnline(healthRes.status === "online");
       setSetupStatus(setupRes);
-      if (weeklyRes) setWeeklyPlan(weeklyRes);
-      if (aiUsageRes) setAiUsage(aiUsageRes);
-      if (periodReportRes) setPeriodReport(periodReportRes);
-      if (schedulerRes?.sent) {
-        const sentSet = new Set<number>();
-        for (const item of schedulerRes.sent) {
-          if (item.channel === "whatsapp_queue" && item.product_id) {
-            sentSet.add(item.product_id);
-          }
-        }
-        setWhatsappSentProductIds(sentSet);
-      }
-      if (copilotStateRes?.preferences) {
-        setCopilotPrefs(copilotStateRes.preferences);
-        const vr = copilotStateRes.preferences.preferred_voice_rate;
-        if (vr === "+6%" || vr === "+10%" || vr === "+0%") {
-          setSelectedVoiceRate(vr);
-        }
-      }
       if (!firstLoadDone.current) {
         firstLoadDone.current = true;
         // Quem já concluiu a configuração entra direto no trabalho do dia.
