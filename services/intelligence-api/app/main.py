@@ -153,7 +153,7 @@ async def _forward_heavy_media_to_worker(request: Request, call_next: Any) -> Re
                 status_code=502,
                 content={
                     "detail": (
-                        "Falha de autenticação entre o servidor da API e o Media Worker (Cloud Run). "
+                        "Falha de autenticação entre a API (VM) e o Media Worker (Cloud Run). "
                         "Verifique se MEDIA_WORKER_SECRET na VM está igual ao do Cloud Run."
                     )
                 },
@@ -1998,11 +1998,21 @@ def _verify_worker_or_admin_token(request: Request) -> None:
         )
     got_worker = str(request.headers.get("x-worker-token") or "").strip()
     got_mcp = str(request.headers.get("x-mcp-token") or "").strip()
+    auth_header = str(request.headers.get("authorization") or "").strip()
+    got_bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
     if worker_secret and got_worker and hmac.compare_digest(got_worker, worker_secret):
         return
     if got_mcp and any(hmac.compare_digest(got_mcp, tok) for tok in admin_tokens):
         return
-    raise HTTPException(status_code=401, detail="Acesso não autorizado ao Media Worker.")
+    if got_bearer:
+        if worker_secret and hmac.compare_digest(got_bearer, worker_secret):
+            return
+        if any(hmac.compare_digest(got_bearer, tok) for tok in admin_tokens):
+            return
+    raise HTTPException(
+        status_code=401,
+        detail="Acesso não autorizado na API principal (proxy de mídia): envie X-MCP-Token ou Authorization Bearer válido.",
+    )
 
 
 def _verify_wa_worker_or_admin_token(request: Request) -> None:
@@ -4375,12 +4385,42 @@ async def generate_creative_endpoint(request: Request, req: GenerateCreativeRequ
     return row_to_dict(row) or {}
 
 
+def _video_has_audio_stream(video_path: Path) -> bool:
+    """Detecta via ffprobe se o MP4 enviado já possui faixa de áudio própria."""
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "a",
+                "-show_entries",
+                "stream=codec_type",
+                "-of",
+                "csv=p=0",
+                str(video_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return proc.returncode == 0 and "audio" in (proc.stdout or "").lower()
+    except Exception:
+        return False
+
+
 @app.post("/api/creatives/{job_id}/attach-video")
 async def attach_base_video_endpoint(
     request: Request,
     job_id: int,
     file: Optional[UploadFile] = File(None),
     files: Optional[List[UploadFile]] = File(None),
+    preserve_audio: Optional[bool] = Form(None),
+    narration_script: Optional[str] = Form(None),
+    hook: Optional[str] = Form(None),
 ) -> Dict[str, Any]:
     _verify_worker_or_admin_token(request)
     """
@@ -4451,8 +4491,13 @@ async def attach_base_video_endpoint(
     render_engine = "hybrid_flow_ffmpeg"
 
     is_low_ram_render = bool(os.environ.get("RENDER")) and os.environ.get("ENABLE_HEAVY_RENDER", "").lower() != "true"
+    keep_uploaded_audio = (
+        True
+        if preserve_audio is True
+        else (False if preserve_audio is False else await asyncio.to_thread(_video_has_audio_stream, base_video_path))
+    )
 
-    if not is_low_ram_render and audio_rel and audio_path.exists():
+    if not keep_uploaded_audio and not is_low_ram_render and audio_rel and audio_path.exists():
         captions = job.get("captions_json") or []
         if not isinstance(captions, list):
             captions = []
@@ -4484,9 +4529,18 @@ async def attach_base_video_endpoint(
 
     new_video_url = await _persist_rendered_mp4_url(f"/media/renders/{out_mp4.name}", get_all_settings())
     conn = get_conn()
+    update_fields = ["video_url = ?", "render_engine = ?"]
+    update_params: List[Any] = [new_video_url, render_engine]
+    if narration_script is not None and narration_script.strip():
+        update_fields.append("narration_script = ?")
+        update_params.append(narration_script.strip())
+    if hook is not None and hook.strip():
+        update_fields.append("hook = ?")
+        update_params.append(hook.strip())
+    update_params.append(job_id)
     conn.execute(
-        "UPDATE creative_jobs SET video_url = ?, render_engine = ? WHERE id = ?",
-        (new_video_url, render_engine, job_id),
+        f"UPDATE creative_jobs SET {', '.join(update_fields)} WHERE id = ?",
+        tuple(update_params),
     )
     conn.commit()
     updated = conn.execute(
