@@ -1998,20 +1998,23 @@ def _verify_worker_or_admin_token(request: Request) -> None:
         )
     got_worker = str(request.headers.get("x-worker-token") or "").strip()
     got_mcp = str(request.headers.get("x-mcp-token") or "").strip()
+    got_query = str(request.query_params.get("token") or "").strip()
     auth_header = str(request.headers.get("authorization") or "").strip()
     got_bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
     if worker_secret and got_worker and hmac.compare_digest(got_worker, worker_secret):
         return
     if got_mcp and any(hmac.compare_digest(got_mcp, tok) for tok in admin_tokens):
         return
-    if got_bearer:
-        if worker_secret and hmac.compare_digest(got_bearer, worker_secret):
+    for candidate in (got_bearer, got_query):
+        if not candidate:
+            continue
+        if worker_secret and hmac.compare_digest(candidate, worker_secret):
             return
-        if any(hmac.compare_digest(got_bearer, tok) for tok in admin_tokens):
+        if any(hmac.compare_digest(candidate, tok) for tok in admin_tokens):
             return
     raise HTTPException(
         status_code=401,
-        detail="Acesso não autorizado na API principal (proxy de mídia): envie X-MCP-Token ou Authorization Bearer válido.",
+        detail="Acesso não autorizado na API principal (proxy de mídia): envie X-MCP-Token, Authorization Bearer ou ?token= válido.",
     )
 
 
