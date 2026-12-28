@@ -466,7 +466,7 @@ def collect_recent_presented_or_published(
     }
 
 
-async def resolve_and_cache_shortlinks(conn: Any, raw_urls: Set[str], max_resolve: int = 12) -> int:
+async def resolve_and_cache_shortlinks(conn: Any, raw_urls: Set[str], max_resolve: int = 40) -> int:
     """Resolve shortlinks Shopee (s.shopee.com.br) sem item_id via HEAD Location e persiste em cache."""
     import asyncio
     import httpx

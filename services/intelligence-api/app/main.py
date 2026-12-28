@@ -2875,7 +2875,12 @@ def toggle_automation_kill_switch(request: Request, payload: Dict[str, Any]) -> 
 @app.post("/api/dispatch-groups/auto-fill")
 async def auto_fill_dispatch_groups_endpoint(request: Request, payload: Optional[Dict[str, Any]] = Body(default=None)) -> Dict[str, Any]:
     _verify_admin_access(request)
-    from app.services.dispatch_groups_service import NICHE_EXPAND_KEYWORDS, auto_fill_all_dispatch_groups
+    from app.services.dispatch_groups_service import (
+        NICHE_EXPAND_KEYWORDS,
+        auto_fill_all_dispatch_groups,
+        collect_recent_presented_or_published,
+        resolve_and_cache_shortlinks,
+    )
     from app.services.offers_catalog import ensure_fresh_catalog_offers
 
     if not is_scheduler_enabled():
@@ -2905,6 +2910,11 @@ async def auto_fill_dispatch_groups_endpoint(request: Request, payload: Optional
         except Exception:
             pass
     sync_info = await ensure_fresh_catalog_offers(conn, niche_keywords=niche_kws or None)
+    try:
+        seen_pre = await asyncio.to_thread(collect_recent_presented_or_published, conn, "", 14)
+        await resolve_and_cache_shortlinks(conn, seen_pre["raw_urls"], max_resolve=40)
+    except Exception:
+        pass
     res = auto_fill_all_dispatch_groups(
         conn,
         profile_id=profile_id,

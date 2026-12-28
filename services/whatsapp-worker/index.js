@@ -5,13 +5,16 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const pino = require("pino");
-const QRCode = require("qrcode");
-const {
-  default: makeWASocket,
-  DisconnectReason,
-  fetchLatestBaileysVersion,
-  useMultiFileAuthState,
-} = require("@whiskeysockets/baileys");
+const qrcode = require("qrcode");
+const QRCode = qrcode;
+let baileysMod = null;
+
+async function loadBaileys() {
+  if (!baileysMod) {
+    baileysMod = await import("@whiskeysockets/baileys");
+  }
+  return baileysMod;
+}
 
 const PORT = Number(process.env.PORT || 8090);
 const API_BASE = (process.env.API_BASE || "https://api.mariorenanofc.com.br").replace(/\/+$/, "");
@@ -298,25 +301,30 @@ async function processDueQueueOnce() {
       if (!sentMsg || !sentMsg.key || !sentMsg.key.id) {
         throw new Error("WhatsApp não retornou ID de confirmação da mensagem.");
       }
-      // Aguarda breve janela de confirmação/rejeição do servidor (messages.update)
+      // Aguarda confirmacao REAL de entrega (status >= 3 DELIVERY_ACK ou message-receipt.update)
       const msgId = sentMsg.key.id;
-      const deadline = Date.now() + 4500;
+      const deadline = Date.now() + 12000;
+      let finalStatus = pendingMessageStatuses.get(msgId);
       while (Date.now() < deadline) {
-        const st = pendingMessageStatuses.get(msgId);
-        if (st === 0) {
+        finalStatus = pendingMessageStatuses.get(msgId);
+        if (finalStatus === 0) {
           pendingMessageStatuses.delete(msgId);
           throw new Error(
             "WhatsApp rejeitou a entrega da mensagem no grupo (status ERROR — verifique se o número conectado é admin do grupo)."
           );
         }
-        if (typeof st === "number" && st >= 2) {
-          pendingMessageStatuses.delete(msgId);
+        if (typeof finalStatus === "number" && finalStatus >= 3) {
           break;
         }
-        await new Promise((r) => setTimeout(r, 300));
+        await new Promise((r) => setTimeout(r, 350));
       }
       pendingMessageStatuses.delete(msgId);
-      console.log(`[whatsapp-worker] Item #${dueItem.id} enviado para ${groupJid} (msg_id=${sentMsg.key.id})`);
+      if (typeof finalStatus !== "number" || finalStatus < 3) {
+        throw new Error(
+          `Mensagem não recebeu confirmação de entrega aos membros em 12s (status=${finalStatus ?? "sem_ack"}; 1 tick / possível dessincronia de chaves Signal/LID na sessão).`
+        );
+      }
+      console.log(`[whatsapp-worker] Item #${dueItem.id} entregue no grupo ${groupJid} (msg_id=${sentMsg.key.id}, ack=${finalStatus})`);
 
       // 3. Confirma envio com dono do claim e ID real da mensagem no WhatsApp
       const markRes = await fetch(`${API_BASE}/api/scheduler/${dueItem.id}/mark-sent`, {
@@ -396,6 +404,9 @@ async function startWhatsAppSocket() {
     closeCurrentSocket();
     fs.mkdirSync(SESSION_DIR, { recursive: true });
     connectionState = "connecting";
+    const baileys = await loadBaileys();
+    const makeWASocket = baileys.default || baileys.makeWASocket;
+    const { DisconnectReason, fetchLatestBaileysVersion, useMultiFileAuthState } = baileys;
     const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
     const { version } = await fetchLatestBaileysVersion();
 
@@ -404,7 +415,7 @@ async function startWhatsAppSocket() {
       auth: state,
       logger: pino({ level: "silent" }),
       printQRInTerminal: false,
-      browser: ["Affiliate Factory OS", "Chrome", "1.4.1"],
+      browser: ["Affiliate Factory OS", "Chrome", "1.4.2"],
     });
     sock = nextSock;
 
@@ -416,7 +427,23 @@ async function startWhatsAppSocket() {
         const id = u?.key?.id;
         const st = u?.update?.status;
         if (id && typeof st === "number") {
-          pendingMessageStatuses.set(id, st);
+          const prev = pendingMessageStatuses.get(id);
+          if (st === 0 || typeof prev !== "number" || st > prev) {
+            pendingMessageStatuses.set(id, st);
+          }
+        }
+      }
+    });
+
+    nextSock.ev.on("message-receipt.update", (receipts) => {
+      if (sock !== nextSock || !Array.isArray(receipts)) return;
+      for (const r of receipts) {
+        const id = r?.key?.id;
+        if (id && (r?.receipt?.receiptTimestamp || r?.receipt?.readTimestamp)) {
+          const prev = pendingMessageStatuses.get(id);
+          if (prev !== 0 && (typeof prev !== "number" || prev < 3)) {
+            pendingMessageStatuses.set(id, 3);
+          }
         }
       }
     });
@@ -449,7 +476,7 @@ async function startWhatsAppSocket() {
       if (connection === "close") {
         stopQrHeartbeat();
         const code = lastDisconnect?.error?.output?.statusCode;
-        const loggedOut = code === DisconnectReason.loggedOut;
+        const loggedOut = code === baileys.DisconnectReason.loggedOut;
         connectionState = "disconnected";
         connectedPhone = "";
         lastQrDataUrl = "";
