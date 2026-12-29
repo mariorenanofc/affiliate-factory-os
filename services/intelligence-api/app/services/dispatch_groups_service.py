@@ -356,23 +356,38 @@ def normalize_product_url(url: Any) -> str:
         return raw.lower().rstrip("/")
 
 
+def _normalize_dedupe_title(title: Any) -> str:
+    cleaned = re.sub(r"[^\w\s]", " ", str(title or "").lower())
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _extract_title_from_payload_text(payload_text: Any) -> str:
+    txt = str(payload_text or "")
+    for m in re.finditer(r"\*([^*]{10,160})\*", txt):
+        cand = _normalize_dedupe_title(m.group(1))
+        if len(cand) >= 12 and "oferta" not in cand[:15]:
+            return cand
+    return ""
+
+
 def collect_recent_presented_or_published(
     conn: Any, target_group: str = "", dedupe_days: int = DEFAULT_DEDUPE_DAYS
 ) -> Dict[str, Set[Any]]:
-    """Coleta product_ids, item_ids Shopee e URLs normalizadas de ofertas publicadas ou apresentadas na janela."""
+    """Coleta product_ids, item_ids Shopee, URLs e títulos normalizados do histórico completo da fila e apresentações."""
     cutoff = now_utc() - timedelta(days=max(1, dedupe_days))
     tg_clean = str(target_group or "").strip().lower()
     rows = conn.execute(
         """
-        SELECT product_id, payload_text, status, sent_at, created_at, target_group
+        SELECT product_id, payload_text, status, sent_at, last_attempt_at, created_at, target_group
         FROM scheduled_dispatches
-        WHERE status IN ('sent', 'pending', 'pending_approval', 'sending')
+        WHERE status IN ('sent', 'pending', 'pending_approval', 'sending', 'failed', 'expired')
         """
     ).fetchall()
     seen_pids: Set[int] = set()
     seen_item_ids: Set[str] = set()
     seen_urls: Set[str] = set()
     raw_urls: Set[str] = set()
+    seen_titles: Set[str] = set()
     for r in rows:
         row_tg = str(r["target_group"] or "").strip().lower()
         if tg_clean:
@@ -382,8 +397,8 @@ def collect_recent_presented_or_published(
             else:
                 continue
         st = str(r["status"] or "")
-        if st == "sent":
-            sa = str(r["sent_at"] or r["created_at"] or "")
+        if st in ("sent", "failed", "expired"):
+            sa = str(r["sent_at"] or r["last_attempt_at"] or r["created_at"] or "")
             if not sa or parse_iso_utc(sa) < cutoff:
                 continue
         elif st in ("pending", "pending_approval", "sending"):
@@ -393,6 +408,9 @@ def collect_recent_presented_or_published(
                 pass
         if r["product_id"]:
             seen_pids.add(int(r["product_id"]))
+        extracted_t = _extract_title_from_payload_text(r["payload_text"])
+        if extracted_t:
+            seen_titles.add(extracted_t)
         for u in re.findall(r"https?://[^\s]+", str(r["payload_text"] or "")):
             clean_u = u.rstrip(".,);!").lower()
             raw_urls.add(clean_u)
@@ -406,10 +424,13 @@ def collect_recent_presented_or_published(
     if seen_pids:
         placeholders = ",".join("?" for _ in seen_pids)
         prod_rows = conn.execute(
-            f"SELECT id, affiliate_url, original_url FROM products WHERE id IN ({placeholders})",
+            f"SELECT id, title, affiliate_url, original_url FROM products WHERE id IN ({placeholders})",
             tuple(seen_pids),
         ).fetchall()
         for pr in prod_rows:
+            nt = _normalize_dedupe_title(pr["title"])
+            if len(nt) >= 12:
+                seen_titles.add(nt)
             for col in ("affiliate_url", "original_url"):
                 u_val = str(pr[col] or "").strip()
                 if not u_val:
@@ -425,7 +446,7 @@ def collect_recent_presented_or_published(
     # Inclui histórico de apresentações (search_hot_offers) nos últimos N dias
     try:
         pres_rows = conn.execute(
-            "SELECT item_id, normalized_url, presented_at FROM offer_presentation_history ORDER BY id DESC LIMIT 500"
+            "SELECT item_id, normalized_url, title, presented_at FROM offer_presentation_history ORDER BY id DESC LIMIT 500"
         ).fetchall()
         for pr in pres_rows:
             pa = str(pr["presented_at"] or "")
@@ -437,6 +458,9 @@ def collect_recent_presented_or_published(
             nurl_p = str(pr["normalized_url"] or "").strip()
             if nurl_p:
                 seen_urls.add(nurl_p)
+            nt_p = _normalize_dedupe_title(pr["title"])
+            if len(nt_p) >= 12:
+                seen_titles.add(nt_p)
     except Exception:
         pass
 
@@ -463,6 +487,7 @@ def collect_recent_presented_or_published(
         "shopee_item_ids": seen_item_ids,
         "normalized_urls": seen_urls,
         "raw_urls": raw_urls,
+        "titles": seen_titles,
     }
 
 
@@ -544,7 +569,7 @@ def record_offer_presentations(
 
 
 def is_offer_repeated(item: Dict[str, Any], seen: Dict[str, Set[Any]]) -> bool:
-    """Verifica repetição por product_id, item_id Shopee ou URL normalizada (nunca só por título)."""
+    """Verifica repetição por product_id, item_id Shopee, URL normalizada ou título normalizado."""
     for key in ("_pid", "productId", "product_id"):
         val = item.get(key)
         if val is not None and str(val).isdigit() and int(val) in seen["product_ids"]:
@@ -565,6 +590,9 @@ def is_offer_repeated(item: Dict[str, Any], seen: Dict[str, Set[Any]]) -> bool:
         iid = extract_shopee_item_id(u_val)
         if iid and iid in seen["shopee_item_ids"]:
             return True
+    nt = _normalize_dedupe_title(item.get("title"))
+    if len(nt) >= 12 and nt in seen.get("titles", set()):
+        return True
     return False
 
 
@@ -709,7 +737,8 @@ def collect_group_candidates(
             breakdown["missing_media_or_link"] += 1
             continue
         batch_key = extract_shopee_item_id(c.get("external_id") or link) or normalize_product_url(link) or link.lower()
-        if batch_key in seen_batch_keys:
+        title_key = _normalize_dedupe_title(c.get("title"))
+        if batch_key in seen_batch_keys or (len(title_key) >= 12 and f"title:{title_key}" in seen_batch_keys):
             breakdown["dedupe"] += 1
             breakdown["repeated_14d"] += 1
             continue
@@ -724,8 +753,12 @@ def collect_group_candidates(
             c_copy["is_repeated_14d"] = True
             repeated_eligible.append(c_copy)
             seen_batch_keys.add(batch_key)
+            if len(title_key) >= 12:
+                seen_batch_keys.add(f"title:{title_key}")
             continue
         seen_batch_keys.add(batch_key)
+        if len(title_key) >= 12:
+            seen_batch_keys.add(f"title:{title_key}")
         c["is_repeated_14d"] = False
         eligible.append(c)
         breakdown["passed"] += 1

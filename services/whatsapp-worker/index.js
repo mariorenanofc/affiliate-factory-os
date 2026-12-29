@@ -281,6 +281,7 @@ async function processDueQueueOnce() {
 
     // 2. Baixa imagem obrigatória e envia via Baileys
     let hbTimer = null;
+    let messageTransmitted = false;
     try {
       hbTimer = setInterval(() => {
         void fetch(`${API_BASE}/api/scheduler/${dueItem.id}/heartbeat`, {
@@ -309,6 +310,7 @@ async function processDueQueueOnce() {
       if (!sentMsg || !sentMsg.key || !sentMsg.key.id) {
         throw new Error("WhatsApp não retornou ID de confirmação da mensagem.");
       }
+      messageTransmitted = true;
       // Aguarda confirmacao REAL de entrega (status >= 3 DELIVERY_ACK ou message-receipt.update)
       const msgId = sentMsg.key.id;
       const deadline = Date.now() + 12000;
@@ -361,6 +363,7 @@ async function processDueQueueOnce() {
         body: JSON.stringify({
           instance_id: INSTANCE_ID,
           error_message: lastError,
+          permanent: messageTransmitted,
         }),
       }).catch(() => {});
     } finally {
