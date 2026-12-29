@@ -39,10 +39,10 @@ def _assert_no_secrets(text: str) -> None:
 def _check_bridge_kill_switch(actor: str) -> None:
     if actor == "owner":
         return
-    if str(get_all_settings().get("automation_kill_switch") or "0") == "1":
+    if str(get_all_settings().get("bridge_kill_switch") or "0") == "1":
         raise HTTPException(
             status_code=503,
-            detail="Kill Switch do dono ativo: ponte pausada para agentes.",
+            detail="Ponte pausada pelo dono (bridge_kill_switch ativo).",
         )
 
 

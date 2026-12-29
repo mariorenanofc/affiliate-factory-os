@@ -253,16 +253,29 @@ class _PgConnectionPool:
     def __init__(self, db_url: str, max_size: int = 12) -> None:
         self.db_url = db_url
         self.max_size = max_size
-        self._idle: queue.LifoQueue[Any] = queue.LifoQueue(maxsize=max_size)
+        self._idle: queue.LifoQueue[Tuple[Any, float]] = queue.LifoQueue(maxsize=max_size)
         self._connect_timeout = max(2, int(os.environ.get("DB_CONNECT_TIMEOUT", "5") or 5))
         self._stmt_timeout_ms = max(2000, int(os.environ.get("DB_STATEMENT_TIMEOUT_MS", "15000") or 15000))
+        self._max_idle_sec = max(30.0, float(os.environ.get("DB_POOL_MAX_IDLE_SEC", "90") or 90))
 
     def _open_raw(self) -> Any:
-        raw = psycopg.connect(
-            self.db_url,
-            row_factory=dict_row,
-            connect_timeout=self._connect_timeout,
-        )
+        try:
+            raw = psycopg.connect(
+                self.db_url,
+                row_factory=dict_row,
+                connect_timeout=self._connect_timeout,
+                keepalives=1,
+                keepalives_idle=30,
+                keepalives_interval=10,
+                keepalives_count=3,
+                tcp_user_timeout=8000,
+            )
+        except TypeError:
+            raw = psycopg.connect(
+                self.db_url,
+                row_factory=dict_row,
+                connect_timeout=self._connect_timeout,
+            )
         try:
             raw.execute(f"SET statement_timeout = {int(self._stmt_timeout_ms)}")
             raw.commit()
@@ -274,12 +287,19 @@ class _PgConnectionPool:
         return raw
 
     def acquire(self) -> _PgConnWrapper:
+        now_m = time.monotonic()
         while True:
             try:
-                raw = self._idle.get_nowait()
+                raw, last_used_m = self._idle.get_nowait()
             except queue.Empty:
                 return _PgConnWrapper(self._open_raw(), pool=self)
             try:
+                if (now_m - last_used_m) > self._max_idle_sec:
+                    try:
+                        raw.close()
+                    except Exception:
+                        pass
+                    continue
                 if getattr(raw, "closed", False) or getattr(raw, "broken", False):
                     try:
                         raw.close()
@@ -304,7 +324,7 @@ class _PgConnectionPool:
                     pass
                 return
             try:
-                self._idle.put_nowait(raw)
+                self._idle.put_nowait((raw, time.monotonic()))
             except queue.Full:
                 raw.close()
         except Exception:
@@ -313,7 +333,7 @@ class _PgConnectionPool:
     def close_all(self) -> None:
         while True:
             try:
-                raw = self._idle.get_nowait()
+                raw, _ = self._idle.get_nowait()
             except queue.Empty:
                 break
             try:
@@ -1191,7 +1211,7 @@ def init_db() -> None:
 
 _SETTINGS_CACHE_LOCK = threading.Lock()
 _SETTINGS_CACHE: Dict[str, Any] = {"ts": 0.0, "db_url": "", "data": None}
-_SETTINGS_CACHE_TTL = 10.0
+_SETTINGS_CACHE_TTL = 20.0
 
 
 def invalidate_settings_cache() -> None:
