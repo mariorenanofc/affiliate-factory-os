@@ -277,8 +277,12 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
                         fresh_offers.append(item)
 
             _collect_hot(offers)
-            if len(fresh_offers) < 4:
-                for exp_kw in NICHE_EXPAND_KEYWORDS:
+            if len(fresh_offers) < 4 and NICHE_EXPAND_KEYWORDS:
+                from datetime import datetime, timezone
+
+                day_off = datetime.now(timezone.utc).timetuple().tm_yday % len(NICHE_EXPAND_KEYWORDS)
+                rotated_kws = NICHE_EXPAND_KEYWORDS[day_off:] + NICHE_EXPAND_KEYWORDS[:day_off]
+                for exp_kw in rotated_kws:
                     if exp_kw.lower() == kw.strip().lower():
                         continue
                     extra = await fetch_shopee_affiliate_offers(
@@ -291,8 +295,9 @@ async def handle_mcp_jsonrpc(body: Dict[str, Any]) -> Dict[str, Any]:
                     if len(fresh_offers) >= 8:
                         break
 
-            result_offers = fresh_offers[:10] if fresh_offers else repeated_offers[:8]
-            if fresh_offers:
+            # Regra #5 (29/12): nunca sugerir oferta repetida de 14d quando nao houver inedita
+            result_offers = fresh_offers[:10]
+            if result_offers:
                 record_offer_presentations(conn_hot, result_offers, source="search_hot_offers")
             conn_hot.close()
             return {
