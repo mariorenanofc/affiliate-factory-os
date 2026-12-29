@@ -43,6 +43,13 @@ let groupsCachedAt = 0;
 let lastGroupsAttemptAt = 0;
 let refreshGroupsPromise = null;
 const pendingMessageStatuses = new Map();
+let baileysVersionStr = "unknown";
+try {
+  const bPkg = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "node_modules", "@whiskeysockets", "baileys", "package.json"), "utf8")
+  );
+  baileysVersionStr = String(bPkg.version || "unknown");
+} catch {}
 
 function safeEqual(a, b) {
   if (!a || !b) return false;
@@ -294,6 +301,7 @@ async function processDueQueueOnce() {
           `Grupo '${targetMeta.subject}' permite apenas administradores enviarem mensagens e o número conectado (${connectedPhone || "worker"}) não é admin.`
         );
       }
+      await sock.groupMetadata(groupJid).catch(() => null);
       const sentMsg = await sock.sendMessage(groupJid, {
         image: imgBuf,
         caption: dueItem.payload_text,
@@ -439,7 +447,12 @@ async function startWhatsAppSocket() {
       if (sock !== nextSock || !Array.isArray(receipts)) return;
       for (const r of receipts) {
         const id = r?.key?.id;
-        if (id && (r?.receipt?.receiptTimestamp || r?.receipt?.readTimestamp)) {
+        if (!id) continue;
+        if (r?.receipt?.type === "retry") {
+          console.warn(`[whatsapp-worker] Receipt RETRY recebido para msg_id=${id} (falha de decriptacao em destinatario).`);
+          continue;
+        }
+        if (r?.receipt?.receiptTimestamp || r?.receipt?.readTimestamp) {
           const prev = pendingMessageStatuses.get(id);
           if (prev !== 0 && (typeof prev !== "number" || prev < 3)) {
             pendingMessageStatuses.set(id, 3);
@@ -503,7 +516,7 @@ function startHttpServer() {
     const urlPath = (req.url || "").split("?")[0];
     if (urlPath === "/health") {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, state: connectionState, instance_id: INSTANCE_ID }));
+      res.end(JSON.stringify({ ok: true, state: connectionState, instance_id: INSTANCE_ID, baileys_version: baileysVersionStr }));
       return;
     }
 
@@ -548,6 +561,7 @@ function startHttpServer() {
         JSON.stringify({
           ok: true,
           instance_id: INSTANCE_ID,
+          baileys_version: baileysVersionStr,
           state: connectionState,
           phone: connectedPhone,
           qr_data_url: connectionState === "qr_ready" ? lastQrDataUrl : "",
