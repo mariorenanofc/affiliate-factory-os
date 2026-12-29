@@ -1,17 +1,40 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 
 interface DotMatrixLoaderProps {
   label?: string;
   compact?: boolean;
+  estimatedSeconds?: number;
 }
 
 export const DotMatrixLoader: React.FC<DotMatrixLoaderProps> = ({
   label = "Processando inteligência...",
   compact = false,
+  estimatedSeconds,
 }) => {
   const dots = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    if (!estimatedSeconds || estimatedSeconds <= 0) return;
+    setElapsedSec(0);
+    const id = window.setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [estimatedSeconds, label]);
+
+  const remaining =
+    estimatedSeconds && estimatedSeconds > 0
+      ? Math.max(0, estimatedSeconds - elapsedSec)
+      : null;
+  const deadlineText =
+    remaining !== null
+      ? remaining > 0
+        ? `Estimativa: ~${estimatedSeconds}s • faltam ~${remaining}s`
+        : `Finalizando (${elapsedSec}s)...`
+      : null;
 
   if (compact) {
     return (
@@ -29,7 +52,10 @@ export const DotMatrixLoader: React.FC<DotMatrixLoaderProps> = ({
             />
           ))}
         </span>
-        <span>{label}</span>
+        <span>
+          {label}
+          {deadlineText ? ` (${deadlineText})` : ""}
+        </span>
       </span>
     );
   }
@@ -41,13 +67,13 @@ export const DotMatrixLoader: React.FC<DotMatrixLoaderProps> = ({
       aria-live="polite"
     >
       <div
-        className="grid grid-cols-3 gap-1.5 p-3 rounded-2xl bg-orange-500/10 border border-orange-500/20"
+        className="grid grid-cols-3 gap-1.5 p-3 rounded-2xl bg-sky-500/10 border border-sky-500/20"
         aria-hidden="true"
       >
         {dots.map((idx) => (
           <span
             key={idx}
-            className="w-2 h-2 rounded-full bg-orange-600 dark:bg-orange-400 dot-matrix-cell"
+            className="w-2 h-2 rounded-full bg-sky-600 dark:bg-sky-400 dot-matrix-cell"
             style={{ animationDelay: `${idx * 95}ms` }}
           />
         ))}
@@ -55,6 +81,9 @@ export const DotMatrixLoader: React.FC<DotMatrixLoaderProps> = ({
       <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
         {label}
       </p>
+      {deadlineText ? (
+        <p className="text-xs text-slate-500 dark:text-slate-400">{deadlineText}</p>
+      ) : null}
     </div>
   );
 };

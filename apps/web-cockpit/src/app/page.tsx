@@ -1186,16 +1186,25 @@ export default function AffiliateGuidedCockpit() {
   };
 
   const handleRemoveProduct = async (productId: number) => {
+    if (typeof window !== "undefined" && !window.confirm("Tem certeza que deseja excluir este produto do catálogo?")) {
+      return;
+    }
+    const prevProducts = products;
     setProducts((prev) => prev.filter((p) => p.id !== productId));
     try {
       await apiFetch(`/api/products/${productId}`, { method: "DELETE" });
     } catch (err: unknown) {
-      showNotice(extrairMensagemErro(err));
-      void refreshWorkspace();
+      setProducts(prevProducts);
+      showNotice(`${extrairMensagemErro(err)} (Produto restaurado.)`);
     }
   };
 
   const handleRemoveCreative = async (jobId: number) => {
+    if (typeof window !== "undefined" && !window.confirm("Tem certeza que deseja excluir este vídeo da sua fila?")) {
+      return;
+    }
+    const prevCreatives = creatives;
+    const prevSelected = selectedCreative;
     const remaining = creatives.filter((c) => c.id !== jobId);
     setCreatives(remaining);
     if (selectedCreative?.id === jobId) {
@@ -1204,10 +1213,10 @@ export default function AffiliateGuidedCockpit() {
     try {
       await apiFetch(`/api/creatives/${jobId}`, { method: "DELETE" });
       showNotice("Vídeo removido da sua fila.");
-      void refreshWorkspace();
     } catch (err: unknown) {
-      showNotice(extrairMensagemErro(err));
-      void refreshWorkspace();
+      setCreatives(prevCreatives);
+      setSelectedCreative(prevSelected);
+      showNotice(`${extrairMensagemErro(err)} (Vídeo restaurado.)`);
     }
   };
 
@@ -1998,7 +2007,7 @@ export default function AffiliateGuidedCockpit() {
         <main className="sidebar-scroll flex-1 min-h-0 min-w-0 w-full p-4 lg:p-6 overflow-y-auto overflow-x-hidden">
         {initialLoading ? (
           <div className="space-y-6">
-            <DotMatrixLoader label="Carregando calendário sazonal, tendências e seus vídeos..." />
+            <DotMatrixLoader label="Carregando calendário sazonal, tendências e seus vídeos..." estimatedSeconds={6} />
             <div className="grid md:grid-cols-3 gap-4">
               <Skeleton className="h-36" />
               <Skeleton className="h-36" />

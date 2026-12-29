@@ -307,16 +307,18 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
   };
 
   const handleToggleKillSwitch = async () => {
-    const next = !killSwitch;
+    const prev = killSwitch;
+    const next = !prev;
+    setKillSwitch(next);
+    onNotify(next ? "Kill Switch ATIVADO: todos os disparos pausados!" : "Disparos liberados.");
     try {
       await apiFetch("/api/automation/kill-switch", {
         method: "POST",
         body: JSON.stringify({ enabled: next }),
       });
-      setKillSwitch(next);
-      onNotify(next ? "Kill Switch ATIVADO: todos os disparos pausados!" : "Disparos liberados.");
     } catch (err: unknown) {
-      onNotify(extrairMensagemErro(err));
+      setKillSwitch(prev);
+      onNotify(`${extrairMensagemErro(err)} (Alteração desfeita.)`);
     }
   };
 
@@ -610,8 +612,18 @@ export function DispatchGroupsPanel({ onNotify, onQueueChanged }: DispatchGroups
                 <button
                   type="button"
                   onClick={async () => {
-                    await apiFetch(`/api/dispatch-groups/${g.id}`, { method: "DELETE" });
-                    await loadGroups();
+                    if (typeof window !== "undefined" && !window.confirm(`Tem certeza que deseja excluir o grupo "${g.name}"?`)) {
+                      return;
+                    }
+                    const prevGroups = groups;
+                    setGroups((curr) => curr.filter((item) => item.id !== g.id));
+                    try {
+                      await apiFetch(`/api/dispatch-groups/${g.id}`, { method: "DELETE" });
+                      onNotify("Grupo removido com sucesso.");
+                    } catch (err: unknown) {
+                      setGroups(prevGroups);
+                      onNotify(`${extrairMensagemErro(err)} (Grupo restaurado.)`);
+                    }
                   }}
                   className="px-2.5 py-1.5 rounded-lg text-xs text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
                 >

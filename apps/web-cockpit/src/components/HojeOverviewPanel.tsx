@@ -204,9 +204,12 @@ export function HojeOverviewPanel({
   }, [loadOverview]);
 
   const toggleKillSwitch = async () => {
+    const prev = data?.killSwitch ?? false;
+    const next = !prev;
+    setData((curr) => (curr ? { ...curr, killSwitch: next } : curr));
+    onNotify(next ? "Pausando automação..." : "Ligando automação...");
     setBusy(true);
     try {
-      const next = !(data?.killSwitch ?? false);
       await apiFetch("/api/automation/kill-switch", {
         method: "POST",
         body: JSON.stringify({ enabled: next }),
@@ -214,7 +217,8 @@ export function HojeOverviewPanel({
       onNotify(next ? "Automação pausada imediatamente." : "Automação ligada com proteção anti-ban.");
       await loadOverview(true);
     } catch {
-      onNotify("Não foi possível alterar o estado da automação.");
+      setData((curr) => (curr ? { ...curr, killSwitch: prev } : curr));
+      onNotify("Não foi possível alterar o estado da automação. Alteração desfeita.");
     } finally {
       setBusy(false);
     }
